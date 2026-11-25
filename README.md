@@ -13,7 +13,7 @@ Cada perfil operativo cuenta con su **propio usuario, contraseña individual, ro
 | **Ciudadano / Residente** | `raraya` | `roberto.araya@vecinos.cl` | `Ciudadano2026!` | Portal Comunitario: Mapa vecinal interactivo, reportes con anonimización `SHA-256` (Ley 19.628), cola Offline-First (`RF-11`) y bloqueo RBAC (`HTTP 403`). |
 | **Administrador Sistema** | `vrios` | `valentina.rios@senapred.cl` | `Admin2026!` | Centro NOC: Ingesta IoT MQTT (`<2s`), salud de nodos, failover automático satelital (`SLA >= 99.9%`) y bitácora inmutable `SHA-256`. |
 
-> **Nota sobre MFA (`HU-SEC-01`):** El sistema valida contraseña + código **TOTP RFC 6238** de 6 dígitos (o permite usar el botón *"Acceso Directo"* en cada tarjeta de usuario durante la demostración). Tras 3 intentos fallidos consecutivos bloquea la cuenta por 15 minutos (`HTTP 423`).
+> **Nota sobre MFA (`HU-SEG-01`):** El sistema valida contraseña + código **TOTP RFC 6238** de 6 dígitos (o permite usar el botón *"Acceso Directo"* en cada tarjeta de usuario durante la demostración). Tras 3 intentos fallidos consecutivos bloquea la cuenta por 15 minutos (`HTTP 423`).
 
 ## 2. Ejecución Rápida (Sin Dependencias Externas)
 
@@ -34,7 +34,7 @@ python3 -m unittest discover -s tests -v
 ```
 
 
-## Trazabilidad con el Product Backlog (Sprint 1)
+## 4. Trazabilidad con el Product Backlog (Sprint 1)
 
 | ID Historia | Descripción | Módulos / Evidencia |
 | :--- | :--- | :--- |
