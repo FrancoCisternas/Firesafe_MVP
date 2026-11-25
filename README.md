@@ -32,3 +32,12 @@ Abrir en el navegador: **http://localhost:8000**
 cd FireSafe_MVP
 python3 -m unittest discover -s tests -v
 ```
+
+
+## Trazabilidad con el Product Backlog (Sprint 1)
+
+| ID Historia | Descripción | Módulos / Evidencia |
+| :--- | :--- | :--- |
+| **HU-SEG-01** | Control de acceso y vistas por perfil | `app.py`, `firesafe/`, `static/` |
+| **HU-MON-01** | Monitoreo y telemetría térmica en tiempo real | `app.py`, `firesafe/`, `tests/` |
+| **HU-NOT-01** | Generación y despacho de alertas tempranas | `firesafe/`, `tests/` |
