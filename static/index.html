@@ -1,0 +1,461 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FireSafe MVP | Sistema Integrado de Detección Temprana y Alerta de Incendios Forestales</title>
+  <!-- Leaflet GIS (con respaldo vectorial interactivo offline automático) -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <!-- BARRA SUPERIOR INSTITUCIONAL -->
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo">FS</div>
+      <div>
+        <h1>FireSafe <span class="badge-mvp">MVP v2.0</span></h1>
+        <p class="subtitle">Detección Temprana, Inteligencia Territorial y Alerta Masiva &bull; SENAPRED / CONAF</p>
+      </div>
+    </div>
+
+    <div class="topbar-metrics">
+      <div class="metric-pill sla-ok">
+        <span class="dot"></span>
+        <span>SLA Operativo: <strong id="metric-sla">99.94%</strong> (&ge;99.9%)</span>
+      </div>
+      <div class="metric-pill">
+        <span>Cobertura: <strong id="metric-coverage">100%</strong></span>
+      </div>
+      <div class="metric-pill">
+        <span>Focos Activos: <strong id="metric-incidents">3</strong></span>
+      </div>
+      <div id="topbar-user-pill" class="user-pill hidden">
+        <span id="topbar-user-label">Usuario</span>
+        <button class="btn btn-danger-outline btn-xs" onclick="logoutUser()">Cambiar Perfil / Salir</button>
+      </div>
+      <button class="btn btn-ghost btn-sm" onclick="resetDemoData()" title="Restaurar datos iniciales de prueba">
+        Reiniciar Demo
+      </button>
+    </div>
+  </header>
+
+  <!-- PANTALLA 1: PORTAL DE ACCESO INSTITUCIONAL MFA (4 USUARIOS CON CLAVE PROPIA) -->
+  <section id="login-screen" class="login-wrapper">
+    <div class="login-hero">
+      <div class="login-card-main">
+        <div class="login-header">
+          <span class="tag-hu">TLS 1.3 + MFA TOTP + RBAC (HU-SEG-01)</span>
+          <h2>Acceso a Plataforma FireSafe</h2>
+          <p class="muted">
+            Selecciona uno de los <strong>4 perfiles de usuario</strong> para autocompletar sus credenciales o ingrésalas manualmente. Cada perfil carga exclusivamente su entorno operativo real.
+          </p>
+        </div>
+
+        <div class="credentials-grid">
+          <div class="cred-card active" data-user="cmendoza" onclick="selectLoginAccount('cmendoza')">
+            <div class="cred-top">
+              <span class="role-tag role-operador">1. Operador de Central</span>
+              <button type="button" class="btn btn-primary btn-xs" onclick="event.stopPropagation(); quickLogin('cmendoza')">Entrar Directo &rarr;</button>
+            </div>
+            <strong>Carlos Mendoza</strong>
+            <small class="muted">SENAPRED / CONAF &bull; Sala Central Valparaíso</small>
+            <div class="cred-box">
+              <div><span>Usuario:</span> <code>cmendoza</code></div>
+              <div><span>Clave:</span> <code>Operador2026!</code></div>
+            </div>
+            <p class="cred-desc">Ve: Mapa GIS multi-capa, Cámaras PTZ + IA, Satélite NASA MODIS/VIIRS, Despacho Masivo SAE (&le;3 clics) y GeoJSON.</p>
+          </div>
+
+          <div class="cred-card" data-user="msilva" onclick="selectLoginAccount('msilva')">
+            <div class="cred-top">
+              <span class="role-tag role-tactico">2. Coordinador Táctico</span>
+              <button type="button" class="btn btn-primary btn-xs" onclick="event.stopPropagation(); quickLogin('msilva')">Entrar Directo &rarr;</button>
+            </div>
+            <strong>Mauricio Silva</strong>
+            <small class="muted">CONAF &bull; Comandante de Brigada en Terreno</small>
+            <div class="cred-box">
+              <div><span>Usuario:</span> <code>msilva</code></div>
+              <div><span>Clave:</span> <code>Tactico2026!</code></div>
+            </div>
+            <p class="cred-desc">Ve: Conos predictivos 2h/4h, Simulador de viento/pendiente, Recomendador táctico (vidas humanas) y despliegue de brigadas.</p>
+          </div>
+
+          <div class="cred-card" data-user="raraya" onclick="selectLoginAccount('raraya')">
+            <div class="cred-top">
+              <span class="role-tag role-ciudadano">3. Ciudadano / Residente</span>
+              <button type="button" class="btn btn-primary btn-xs" onclick="event.stopPropagation(); quickLogin('raraya')">Entrar Directo &rarr;</button>
+            </div>
+            <strong>Roberto Araya</strong>
+            <small class="muted">Comunidad Rural &bull; Melipilla / Olmué</small>
+            <div class="cred-box">
+              <div><span>Usuario:</span> <code>raraya</code></div>
+              <div><span>Clave:</span> <code>Ciudadano2026!</code></div>
+            </div>
+            <p class="cred-desc">Ve: App Vecinos simplificada, Alertas SAE vigentes, Mapa clicable para reportar humo (Ley 19.628) y modo sin señal Offline.</p>
+          </div>
+
+          <div class="cred-card" data-user="vrios" onclick="selectLoginAccount('vrios')">
+            <div class="cred-top">
+              <span class="role-tag role-admin">4. Administrador Sistema</span>
+              <button type="button" class="btn btn-primary btn-xs" onclick="event.stopPropagation(); quickLogin('vrios')">Entrar Directo &rarr;</button>
+            </div>
+            <strong>Valentina Ríos</strong>
+            <small class="muted">SENAPRED &bull; Centro Operaciones de Red (NOC)</small>
+            <div class="cred-box">
+              <div><span>Usuario:</span> <code>vrios</code></div>
+              <div><span>Clave:</span> <code>Admin2026!</code></div>
+            </div>
+            <p class="cred-desc">Ve: Salud de nodos IoT MQTT, Failover satelital SLA 99.9%, filtro de tramas corruptas y Bitácora Inalterable SHA-256.</p>
+          </div>
+        </div>
+
+        <form class="login-form-box" onsubmit="event.preventDefault(); loginWithMfa();">
+          <div class="login-inputs-row">
+            <div class="field-group">
+              <label>Nombre de Usuario o Correo Institucional</label>
+              <input type="text" id="login-email" value="cmendoza" placeholder="Ej: cmendoza" required />
+            </div>
+            <div class="field-group">
+              <label>Contraseña</label>
+              <input type="password" id="login-password" value="Operador2026!" required />
+            </div>
+            <div class="field-group">
+              <label>Código MFA TOTP (6 dígitos)</label>
+              <div class="inline-input">
+                <input type="text" id="login-totp" maxlength="6" placeholder="000000" required />
+                <button class="btn btn-secondary btn-sm" type="button" onclick="fetchTotpHint()">Obtener TOTP</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="login-actions-row">
+            <button class="btn btn-primary" type="submit">Iniciar Sesión con MFA</button>
+            <button class="btn btn-danger-outline btn-sm" type="button" onclick="simulateInvalidMfa()">Probar Bloqueo 3 Fallos MFA</button>
+            <button class="btn btn-ghost btn-sm" type="button" onclick="unlockCurrentUser()">Desbloquear Cuenta</button>
+          </div>
+        </form>
+
+        <div id="auth-feedback" class="feedback-box hidden"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- PANTALLA 2: ENTORNO OPERATIVO PERSONALIZADO SEGÚN EL PERFIL LOGUEADO -->
+  <main id="app-workspace" class="layout hidden">
+    <!-- BANNER CONTEXTUAL DEL PERFIL ACTIVO -->
+    <section id="role-context-banner" class="role-banner">
+      <div>
+        <div class="role-banner-top">
+          <span id="role-banner-tag" class="role-tag role-operador">OPERADOR CENTRAL</span>
+          <span id="role-banner-org" class="muted">SENAPRED / CONAF</span>
+        </div>
+        <h2 id="role-banner-title">Sala Central de Monitoreo y Alerta Temprana</h2>
+        <p id="role-banner-subtitle" class="muted">Vista operativa personalizada según privilegios RBAC.</p>
+      </div>
+      <div class="role-banner-actions">
+        <div class="quick-switch-group">
+          <span class="muted">Cambiar rápido a:</span>
+          <button class="btn btn-ghost btn-xs" onclick="quickLogin('cmendoza')">Operador (cmendoza)</button>
+          <button class="btn btn-ghost btn-xs" onclick="quickLogin('msilva')">Táctico (msilva)</button>
+          <button class="btn btn-ghost btn-xs" onclick="quickLogin('raraya')">Ciudadano (raraya)</button>
+          <button class="btn btn-ghost btn-xs" onclick="quickLogin('vrios')">Admin (vrios)</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- GRILLA PRINCIPAL: MAPA INTERACTIVO REAL + PANEL EXCLUSIVO DEL ROL -->
+    <div class="workspace-grid">
+      <!-- COLUMNA IZQUIERDA: MAPA CARTOGRÁFICO INTERACTIVO (LEAFLET + VECTORIAL OFFLINE) -->
+      <section class="card gis-card">
+        <div class="section-header">
+          <div>
+            <h2 id="map-panel-title">Visor Cartográfico Interactivo (OGC / WGS84) <span class="tag-hu">Zoom &bull; Pan &bull; Clic</span></h2>
+            <p id="map-panel-hint" class="muted">Haz clic en cualquier marcador para inspeccionar telemetría, o haz clic en el mapa para seleccionar coordenadas.</p>
+          </div>
+          <div class="gis-region-switch">
+            <button class="btn btn-sm btn-secondary active" id="btn-region-centro" onclick="flyToSector('centro')">Valparaíso / Peñuelas</button>
+            <button class="btn btn-sm btn-ghost" id="btn-region-melipilla" onclick="flyToSector('melipilla')">Melipilla / Olmué</button>
+            <button class="btn btn-sm btn-ghost" id="btn-region-sur" onclick="flyToSector('sur')">Santa Juana / Biobío</button>
+          </div>
+        </div>
+
+        <!-- CONTROLES DE CAPAS Y MAPA BASE -->
+        <div class="map-toolbar">
+          <div class="layer-toggles">
+            <label class="chk-label" data-layer-wrap="iot"><input type="checkbox" id="layer-iot" checked onchange="renderGisMap()" /> Sensores IoT</label>
+            <label class="chk-label" data-layer-wrap="incidents"><input type="checkbox" id="layer-incidents" checked onchange="renderGisMap()" /> Focos &amp; PTZ</label>
+            <label class="chk-label" data-layer-wrap="sat"><input type="checkbox" id="layer-sat" checked onchange="renderGisMap()" /> Satélite NASA</label>
+            <label class="chk-label" data-layer-wrap="crowd"><input type="checkbox" id="layer-crowd" checked onchange="renderGisMap()" /> Reportes Vecinos</label>
+            <label class="chk-label" data-layer-wrap="cones"><input type="checkbox" id="layer-cones" checked onchange="renderGisMap()" /> Conos 2h/4h</label>
+            <label class="chk-label" data-layer-wrap="alerts"><input type="checkbox" id="layer-alerts" checked onchange="renderGisMap()" /> Zonas Evacuación</label>
+          </div>
+          <div class="basemap-switch">
+            <select id="basemap-select" onchange="changeBaseMap(this.value)" title="Cambiar mapa base">
+              <option value="topo">Mapa Topográfico y Caminos</option>
+              <option value="satellite">Vista Satelital Real</option>
+              <option value="dark">Cartografía Táctica Oscura</option>
+            </select>
+          </div>
+        </div>
+
+        <!-- CONTENEDOR DEL MAPA INTERACTIVO -->
+        <div class="gis-canvas-wrapper">
+          <div id="leaflet-map" class="leaflet-map-box"></div>
+          <svg id="fallback-svg-map" viewBox="0 0 760 440" class="gis-svg hidden"></svg>
+
+          <!-- VISOR FLOTANTE CÁMARA PTZ + IA -->
+          <div id="ptz-overlay" class="ptz-overlay hidden">
+            <div class="ptz-header">
+              <span><i class="rec-dot"></i> CÁMARA PTZ-04 EN VIVO &bull; YOLOv8</span>
+              <button onclick="closePtzOverlay()">&times;</button>
+            </div>
+            <div class="ptz-frame">
+              <div class="smoke-plume"></div>
+              <div class="bbox" id="ptz-bbox-label">smoke_plume (94%)</div>
+            </div>
+            <div class="ptz-footer" id="ptz-footer-text">Alarma sonora activa &bull; Coordenadas centradas en mapa</div>
+          </div>
+
+          <!-- BARRA DE COORDENADAS SELECCIONADAS POR CLIC -->
+          <div class="map-coords-bar">
+            <span id="clicked-coords-display">Coordenadas seleccionadas: -33.1750, -71.5320 (Haz clic en el mapa para fijar punto)</span>
+            <span id="map-engine-badge" class="engine-badge">GIS Interactivo Activo</span>
+          </div>
+        </div>
+
+        <div class="gis-legend">
+          <span><i class="leg-dot iot-ok"></i> IoT Normal</span>
+          <span><i class="leg-dot iot-severe"></i> IoT Riesgo Severo (&gt;50&deg;C)</span>
+          <span><i class="leg-dot iot-off"></i> IoT Failover Satelital</span>
+          <span><i class="leg-dot inc-crit"></i> Foco Confirmado</span>
+          <span><i class="leg-dot sat-hot"></i> Punto Calor MODIS/VIIRS</span>
+          <span><i class="leg-dot crowd-val"></i> Validado Comunidad</span>
+        </div>
+      </section>
+
+      <!-- COLUMNA DERECHA: HERRAMIENTAS EXCLUSIVAS DEL PERFIL ACTIVO -->
+      <section class="card role-panel">
+        <!-- =============================================================== -->
+        <!-- VISTA 1: OPERADOR DE CENTRAL (Carlos Mendoza - cmendoza)         -->
+        <!-- =============================================================== -->
+        <div class="role-view hidden" id="view-operador_central">
+          <div class="module-box">
+            <h3>1. Visor Óptico PTZ + Visión Artificial <span class="tag-hu">HU-MON-01</span></h3>
+            <p class="small">Detecta columnas de humo (&ge;85% activa alarma sonora y recuadro; 60%-84% deriva a cola silenciosa).</p>
+            <div class="btn-row">
+              <button class="btn btn-danger btn-sm" onclick="triggerPtzDetection(0.94, 'PTZ-04', 'Reserva Lago Peñuelas, Valparaíso')">
+                Detectar Humo IA 94% (Alarma)
+              </button>
+              <button class="btn btn-secondary btn-sm" onclick="triggerPtzDetection(0.71, 'PTZ-09', 'Cuesta Mallarauco, Melipilla')">
+                Detectar Neblina 71% (Pendiente)
+              </button>
+            </div>
+          </div>
+
+          <div class="module-box">
+            <h3>2. Correlación Satelital NASA MODIS / VIIRS <span class="tag-hu">HU-SAT-01</span></h3>
+            <div id="sat-banner" class="alert-banner warning hidden"></div>
+            <div class="btn-row">
+              <button class="btn btn-primary btn-sm" onclick="syncSatellite(false)">Sincronizar OGC WMS (Radio 1 km)</button>
+              <button class="btn btn-warning-outline btn-sm" onclick="syncSatellite(true)">Simular Timeout API &gt;10s</button>
+            </div>
+          </div>
+
+          <div class="module-box highlight-dispatch">
+            <h3>3. Despacho Masivo Evacuación SAE (&le; 3 Clics) <span class="tag-hu">HU-NOT-01</span></h3>
+            <div class="click-meter">Flujo operativo RNF-USA-01: <strong id="dispatch-click-counter">0 / 3 clics</strong></div>
+            <div class="form-grid-2">
+              <div class="field-group">
+                <label>Clic 1: Foco / Polígono a Alertar</label>
+                <select id="dispatch-incident-select" onchange="registerDispatchClick(1)"></select>
+              </div>
+              <div class="field-group">
+                <label>Clic 2: PIN Autorización (2026)</label>
+                <input type="password" id="dispatch-pin" value="2026" maxlength="4" onchange="registerDispatchClick(2)" />
+              </div>
+            </div>
+            <div class="checkbox-row">
+              <label class="chk-label"><input type="checkbox" id="dispatch-uninhabited" /> Zona sin población civil (notificar solo brigadas RF-14)</label>
+              <label class="chk-label"><input type="checkbox" id="dispatch-failover-503" /> Simular fallo pasarela primaria HTTP 503 (Failover &lt;15s)</label>
+            </div>
+            <button class="btn btn-danger full-width" onclick="executeMassDispatch()">
+              Clic 3: Emitir Alerta Masiva SMS / Push (&lt; 180s)
+            </button>
+          </div>
+
+          <div class="module-box">
+            <h3>4. Exportación Cartográfica OGC <span class="tag-hu">HU-GIS-01</span></h3>
+            <div class="btn-row">
+              <button class="btn btn-secondary btn-sm" onclick="exportGeoJson(false)">Descargar Capa GeoJSON (CRS84)</button>
+              <button class="btn btn-ghost btn-sm" onclick="exportGeoJson(true)">Probar Área Vacía (Escenario 2)</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- =============================================================== -->
+        <!-- VISTA 2: COORDINADOR TÁCTICO (Mauricio Silva - msilva)          -->
+        <!-- =============================================================== -->
+        <div class="role-view hidden" id="view-coordinador_tactico">
+          <div class="module-box">
+            <h3>1. Simulación Predictiva de Propagación (2h y 4h) <span class="tag-hu">HU-SIM-01</span></h3>
+            <p class="small">Modela el avance del frente de llama y dibuja los conos de propagación en el mapa táctico.</p>
+            <div class="form-grid-2">
+              <div class="field-group">
+                <label>Foco Activo en Combate</label>
+                <select id="sim-incident-select"></select>
+              </div>
+              <div class="field-group">
+                <label>Velocidad Viento (km/h)</label>
+                <input type="number" id="sim-wind" value="38" min="0" max="120" />
+              </div>
+              <div class="field-group">
+                <label>Pendiente Terreno (&deg;)</label>
+                <input type="number" id="sim-slope" value="25" min="0" max="60" />
+              </div>
+              <div class="field-group">
+                <label>Humedad Combustible (%)</label>
+                <input type="number" id="sim-moisture" value="8" min="1" max="50" />
+              </div>
+            </div>
+            <div class="checkbox-row">
+              <label class="chk-label"><input type="checkbox" id="sim-weather-offline" /> Estación meteorológica offline (usar lectura estimada)</label>
+              <label class="chk-label"><input type="checkbox" id="sim-missing-veg" /> Sin capa vegetacional (aplicar escenario conservador)</label>
+            </div>
+            <button class="btn btn-primary full-width" onclick="runTacticalSimulation()">
+              Calcular Propagación y Generar Plan Táctico
+            </button>
+          </div>
+
+          <div id="tactical-results" class="module-box">
+            <h3>2. Plan Táctico Priorizado (Vidas Humanas) <span class="tag-hu">HU-SIM-02</span></h3>
+            <div id="tactical-warnings"></div>
+            <div id="tactical-metrics" class="tactical-kpis">
+              <div class="kpi-mini"><span>Velocidad</span><strong>-- km/h</strong></div>
+              <div class="kpi-mini"><span>Área 2h</span><strong>-- ha</strong></div>
+              <div class="kpi-mini"><span>Área 4h</span><strong>-- ha</strong></div>
+            </div>
+            <ol id="tactical-actions-list" class="tactical-list">
+              <li class="muted">Presiona "Calcular Propagación" para proyectar conos en el mapa y obtener las 3 maniobras priorizadas.</li>
+            </ol>
+          </div>
+
+          <div class="module-box">
+            <h3>3. Despliegue de Brigadas y Recursos CONAF</h3>
+            <div id="brigades-list" class="mini-table"></div>
+          </div>
+        </div>
+
+        <!-- =============================================================== -->
+        <!-- VISTA 3: CIUDADANO / RESIDENTE (Roberto Araya - raraya)         -->
+        <!-- =============================================================== -->
+        <div class="role-view hidden" id="view-ciudadano">
+          <div class="module-box citizen-status-card">
+            <h3>Estado de Riesgo en tu Comunidad</h3>
+            <p class="small">Sector monitoreado: <strong>Melipilla / Olmué / Valparaíso</strong>. Tu identidad está protegida bajo <strong>Ley N&deg; 19.628</strong>.</p>
+            <div class="privacy-badge">
+              Identificador Anonimizado Activo: <code id="citizen-anon-preview">ANON-9F82C41A7E3B10D4</code>
+            </div>
+          </div>
+
+          <div class="module-box">
+            <h3>Reportar Humo o Fuego en tu Sector <span class="tag-hu">HU-CRO-01</span></h3>
+            <p class="small">Haz clic en el mapa para marcar la ubicación exacta del humo o usa tu GPS actual.</p>
+            <div class="form-grid-2">
+              <div class="field-group">
+                <label>Sector / Camino</label>
+                <input type="text" id="crowd-sector" value="Melipilla - Sector Parcelas" />
+              </div>
+              <div class="field-group">
+                <label>Tipo de Entorno</label>
+                <select id="crowd-zone-type">
+                  <option value="forestal">Zona Forestal / Rural</option>
+                  <option value="urbana">Zona Urbana Pavimentada</option>
+                  <option value="maritima">Zona Marítima / Puerto</option>
+                </select>
+              </div>
+            </div>
+            <div class="field-group">
+              <label>¿Qué observas?</label>
+              <input type="text" id="crowd-desc" value="Columna de humo gris subiendo detrás del cerro de eucaliptos." />
+            </div>
+            <div class="checkbox-row">
+              <label class="chk-label"><input type="checkbox" id="crowd-offline-mode" /> Estoy sin señal celular (Guardar en cola local Offline RF-11)</label>
+            </div>
+            <div class="btn-row">
+              <button class="btn btn-primary btn-sm" onclick="submitCitizenReportForm()">Enviar Reporte Seguro</button>
+              <button class="btn btn-secondary btn-sm" onclick="syncOfflineQueue()">
+                Sincronizar Offline (<span id="offline-queue-count">0</span>)
+              </button>
+              <button class="btn btn-danger-outline btn-sm" onclick="simulateCommunityCluster()">
+                Simular 3 Vecinos (&lt;500m) [HU-CRO-02]
+              </button>
+            </div>
+          </div>
+
+          <div class="module-box">
+            <h3>Alertas Oficiales de Evacuación Vigentes</h3>
+            <div id="citizen-alerts-feed" class="feed-list"></div>
+          </div>
+
+          <div class="module-box">
+            <h3>Seguridad y Privacidad (Prueba RBAC)</h3>
+            <p class="small">Como ciudadano, no puedes emitir alertas masivas SAE ni modificar sensores estatales.</p>
+            <button class="btn btn-warning-outline btn-sm" onclick="testUnauthorizedRbac()">
+              Probar Restricción RBAC (Intentar Despacho SAE &rarr; HTTP 403)
+            </button>
+          </div>
+        </div>
+
+        <!-- =============================================================== -->
+        <!-- VISTA 4: ADMINISTRADOR SISTEMA (Valentina Ríos - vrios)         -->
+        <!-- =============================================================== -->
+        <div class="role-view hidden" id="view-administrador">
+          <div class="module-box">
+            <h3>1. Ingesta Telemétrica IoT MQTT/JSON <span class="tag-hu">HU-MON-02</span></h3>
+            <p class="small">Valida alertas térmicas (&gt;50&deg;C &rarr; Riesgo Severo &lt;2s) y filtra tramas físicamente imposibles.</p>
+            <div class="btn-row">
+              <button class="btn btn-danger btn-sm" onclick="sendIotTelemetry(false)">
+                Inyectar Lectura Crítica 58.4&deg;C (&lt;2s)
+              </button>
+              <button class="btn btn-warning-outline btn-sm" onclick="sendIotTelemetry(true)">
+                Inyectar Trama Corrupta 1850&deg;C (Calibración)
+              </button>
+            </div>
+          </div>
+
+          <div class="module-box">
+            <h3>2. Salud de Nodos IoT y Failover Satelital (SLA 99.9%) <span class="tag-hu">HU-ADM-01</span></h3>
+            <div id="iot-nodes-table" class="mini-table"></div>
+          </div>
+
+          <div class="module-box">
+            <h3>3. Tickets de Mantenimiento Preventivo</h3>
+            <div id="tickets-list" class="feed-list"></div>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- PANEL INFERIOR CONTEXTUAL SEGÚN PERFIL -->
+    <section id="bottom-contextual-grid" class="bottom-grid">
+      <div class="card" id="panel-bottom-incidents">
+        <h3>Focos e Incidentes Activos</h3>
+        <div id="incidents-list" class="feed-list"></div>
+      </div>
+      <div class="card" id="panel-bottom-reports">
+        <h3>Reportes Comunitarios (Anonimizados Ley 19.628)</h3>
+        <div id="reports-list" class="feed-list"></div>
+      </div>
+      <div class="card" id="panel-bottom-audit">
+        <h3>Bitácora Inalterable de Auditoría (RF-12 / SHA-256)</h3>
+        <div id="audit-logs-list" class="audit-list"></div>
+      </div>
+    </section>
+  </main>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+  <script src="/app.js"></script>
+</body>
+</html>
