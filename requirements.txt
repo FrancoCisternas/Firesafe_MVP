@@ -1,0 +1,10 @@
+# FireSafe MVP - Archivo de Dependencias (Python 3.x)
+#
+# Este proyecto fue diseñado e implementado utilizando exclusivamente
+# la biblioteca estándar de Python 3 (http.server, sqlite3, json, hmac,
+# hashlib, base64, struct, time, datetime, unittest, urllib, uuid),
+# garantizando cero dependencias externas de terceros, portabilidad total
+# y despliegue reproducible sin conflictos de paquetes.
+#
+# Requisitos mínimos del entorno:
+# Python >= 3.10
