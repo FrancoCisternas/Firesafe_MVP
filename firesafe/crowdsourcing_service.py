@@ -165,3 +165,101 @@ def submit_citizen_report(
         }
     finally:
         conn.close()
+
+
+def review_citizen_report(
+    report_id: str,
+    action: str,
+    actor_email: str,
+    actor_role: str,
+    db_path: str = DEFAULT_DB_PATH,
+) -> Tuple[int, dict]:
+    """
+    Permite al Operador Central validar (confirmar y promover a incidente activo)
+    o descartar (falso positivo) un reporte ciudadano individual.
+    """
+    action_norm = action.strip().lower()
+    if action_norm not in {"confirmar", "descartar"}:
+        return 400, {"ok": False, "error": "Acción inválida. Use 'Confirmar' o 'Descartar'."}
+
+    conn = get_connection(db_path)
+    try:
+        rep = conn.execute(
+            "SELECT * FROM citizen_reports WHERE report_id = ?",
+            (report_id,),
+        ).fetchone()
+        if not rep:
+            return 404, {"ok": False, "error": f"Reporte ciudadano '{report_id}' no encontrado."}
+
+        now_iso = utc_now_iso()
+        promoted_incident_id = None
+
+        if action_norm == "confirmar":
+            new_status = "Confirmado por Operador"
+            conn.execute(
+                "UPDATE citizen_reports SET status = ? WHERE report_id = ?",
+                (new_status, report_id),
+            )
+            # Promover a incidente oficial si aún no existe uno vinculado a este reporte
+            existing = conn.execute(
+                "SELECT incident_id FROM incidents WHERE source LIKE ?",
+                (f"%{report_id}%",),
+            ).fetchone()
+            if existing:
+                promoted_incident_id = existing["incident_id"]
+                conn.execute(
+                    "UPDATE incidents SET status = 'Confirmado' WHERE incident_id = ?",
+                    (promoted_incident_id,),
+                )
+            else:
+                promoted_incident_id = f"INC-CRO-{uuid.uuid4().hex[:5].upper()}"
+                conn.execute(
+                    """
+                    INSERT INTO incidents (
+                        incident_id, title, sector, lat, lng, source, confidence, status,
+                        severity, area_ha, estimated_population, created_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        promoted_incident_id,
+                        f"Reporte Ciudadano Confirmado - {rep['sector']}",
+                        rep["sector"],
+                        rep["lat"],
+                        rep["lng"],
+                        f"Reporte Ciudadano ({report_id})",
+                        0.90,
+                        "Confirmado",
+                        "Alto",
+                        1.0,
+                        1200,
+                        now_iso,
+                    ),
+                )
+            msg = f"Reporte {report_id} confirmado y promovido a incidente activo {promoted_incident_id}."
+        else:
+            new_status = "Descartado (Falso Positivo)"
+            conn.execute(
+                "UPDATE citizen_reports SET status = ? WHERE report_id = ?",
+                (new_status, report_id),
+            )
+            msg = f"Reporte {report_id} descartado como Falso Positivo."
+
+        append_audit_log(
+            conn,
+            actor_email,
+            actor_role,
+            "CITIZEN_REPORT_REVIEWED",
+            report_id,
+            f"Operador aplicó '{action}' -> estado='{new_status}' (incidente={promoted_incident_id or 'N/A'}).",
+        )
+        conn.commit()
+        return 200, {
+            "ok": True,
+            "report_id": report_id,
+            "status": new_status,
+            "promoted_incident_id": promoted_incident_id,
+            "message": msg,
+        }
+    finally:
+        conn.close()

@@ -332,3 +332,20 @@ def sync_satellite_anomalies(
         }
     finally:
         conn.close()
+
+
+def update_incident_status(incident_id: str, new_status: str, actor_email: str, actor_role: str, db_path: str = DEFAULT_DB_PATH) -> Tuple[int, dict]:
+    from .config import VALID_INCIDENT_STATUSES
+    if new_status not in VALID_INCIDENT_STATUSES:
+        return 400, {"ok": False, "error": f"Estado '{new_status}' no permitido."}
+    conn = get_connection(db_path)
+    try:
+        inc = conn.execute("SELECT * FROM incidents WHERE incident_id = ?", (incident_id,)).fetchone()
+        if not inc:
+            return 404, {"ok": False, "error": f"Incidente '{incident_id}' no encontrado"}
+        conn.execute("UPDATE incidents SET status = ? WHERE incident_id = ?", (new_status, incident_id))
+        append_audit_log(conn, actor_email, actor_role, "INCIDENT_STATUS_UPDATED", incident_id, f"Estado actualizado de '{inc['status']}' a '{new_status}'.")
+        conn.commit()
+        return 200, {"ok": True, "incident_id": incident_id, "previous_status": inc["status"], "new_status": new_status, "message": f"Incidente {incident_id} actualizado a '{new_status}'."}
+    finally:
+        conn.close()

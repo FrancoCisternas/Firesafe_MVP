@@ -259,5 +259,51 @@ class FireSafeMvpTestSuite(unittest.TestCase):
         self.assertIn("entry_hash", state["audit_logs"][0])
 
 
+    # --- Validación o descarte por Operador (Carlos Mendoza) de reporte ciudadano (Roberto Araya) ---
+    def test_09_operator_validate_and_discard_citizen_report(self):
+        _, cit_login = self._login("raraya", "Ciudadano2026!")
+        cit_token = cit_login["token"]
+        _, op_login = self._login("cmendoza", "Operador2026!")
+        op_token = op_login["token"]
+
+        # Roberto Araya ingresa 2 reportes
+        s1, r1 = self._req(
+            "POST",
+            "/api/crowdsourcing/report",
+            {"sector": "Cerro San Cristóbal", "lat": -33.425, "lng": -70.633, "description": "Fuego visible en ladera"},
+            token=cit_token,
+        )
+        self.assertEqual(s1, 201)
+        s2, r2 = self._req(
+            "POST",
+            "/api/crowdsourcing/report",
+            {"sector": "Maipú Poniente", "lat": -33.510, "lng": -70.780, "description": "Falsa alarma de humo"},
+            token=cit_token,
+        )
+        self.assertEqual(s2, 201)
+
+        # Carlos Mendoza confirma el primero -> se promueve a incidente oficial
+        sc, rc = self._req(
+            "POST",
+            "/api/crowdsourcing/review",
+            {"report_id": r1["report_id"], "action": "Confirmar"},
+            token=op_token,
+        )
+        self.assertEqual(sc, 200)
+        self.assertEqual(rc["status"], "Confirmado por Operador")
+        self.assertIsNotNone(rc["promoted_incident_id"])
+
+        # Carlos Mendoza descarta el segundo -> Falso Positivo
+        sd, rd = self._req(
+            "POST",
+            "/api/crowdsourcing/review",
+            {"report_id": r2["report_id"], "action": "Descartar"},
+            token=op_token,
+        )
+        self.assertEqual(sd, 200)
+        self.assertEqual(rd["status"], "Descartado (Falso Positivo)")
+        self.assertIsNone(rd["promoted_incident_id"])
+
+
 if __name__ == "__main__":
     unittest.main()

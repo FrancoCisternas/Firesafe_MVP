@@ -1,1015 +1,812 @@
-/* FireSafe MVP v2.0 - Controlador Multi-Perfil RBAC + Mapa GIS Interactivo (Leaflet + Vectorial Offline) */
-
+// FireSafe MVP v3.1 - Frontend con Mapas Reales Interactivos (Leaflet + OpenStreetMap)
 let sessionToken = null;
 let currentUser = null;
 let appState = null;
-let currentMapSector = "centro";
-let activeSimProjection = null;
-let dispatchClicks = 0;
+let citizenPin = { lat: -33.6350, lng: -71.1830 };
+let selectedWazeType = "Fuego visible";
+let lastSimData = null;
+let autoRefreshTimer = null;
 
-let selectedCoords = { lat: -33.1750, lng: -71.5320 };
-let leafletMap = null;
-let leafletLayerGroup = null;
-let leafletBaseLayers = {};
-let activeBaseLayer = null;
-let selectedPinMarker = null;
+// Instancias de mapas Leaflet y sus capas
+let citizenMap = null, citizenLayer = null;
+let opMap = null, opLayer = null;
+let tacMap = null, tacLayer = null;
 
-const DEMO_ACCOUNTS = {
-  cmendoza: {
-    username: "cmendoza",
-    email: "carlos.mendoza@senapred.cl",
-    password: "Operador2026!",
-    role: "operador_central",
-    badgeClass: "role-operador",
-    badgeText: "OPERADOR DE CENTRAL",
-    bannerTitle: "Sala Central de Monitoreo y Alerta Temprana (SENAPRED / CONAF)",
-    bannerSubtitle: "Correlación multi-sensor en tiempo real, validación de cámaras PTZ + IA, satélite NASA y despacho masivo SAE (<= 3 clics).",
-    defaultSector: "centro",
-    layers: { iot: true, incidents: true, sat: true, crowd: true, cones: true, alerts: true },
-    bottomPanels: { incidents: true, reports: true, audit: false },
-  },
-  msilva: {
-    username: "msilva",
-    email: "mauricio.silva@conaf.cl",
-    password: "Tactico2026!",
-    role: "coordinador_tactico",
-    badgeClass: "role-tactico",
-    badgeText: "COORDINADOR TÁCTICO EN TERRENO",
-    bannerTitle: "Puesto de Mando Táctico de Brigadas Forestales (CONAF)",
-    bannerSubtitle: "Modelamiento predictivo de propagación a 2h y 4h, maniobras de contención priorizadas por vidas humanas y despliegue de recursos.",
-    defaultSector: "centro",
-    layers: { iot: true, incidents: true, sat: false, crowd: true, cones: true, alerts: true },
-    bottomPanels: { incidents: true, reports: true, audit: false },
-  },
-  raraya: {
-    username: "raraya",
-    email: "roberto.araya@vecinos.cl",
-    password: "Ciudadano2026!",
-    role: "ciudadano",
-    badgeClass: "role-ciudadano",
-    badgeText: "PORTAL CIUDADANO / RESIDENTE",
-    bannerTitle: "Red Comunitaria de Prevención y Alerta Temprana (Ley N° 19.628)",
-    bannerSubtitle: "Visualiza zonas de evacuación oficiales, reporta columnas de humo con identidad anonimizada y sincroniza reportes sin señal (Offline-First).",
-    defaultSector: "melipilla",
-    layers: { iot: false, incidents: true, sat: false, crowd: true, cones: false, alerts: true },
-    bottomPanels: { incidents: false, reports: true, audit: false },
-  },
-  vrios: {
-    username: "vrios",
-    email: "valentina.rios@senapred.cl",
-    password: "Admin2026!",
-    role: "administrador",
-    badgeClass: "role-admin",
-    badgeText: "ADMINISTRADOR DE SISTEMA / NOC",
-    bannerTitle: "Centro de Operaciones de Red (NOC), Salud IoT y Auditoría Criptográfica",
-    bannerSubtitle: "Supervisión de telemetría MQTT, conmutación automática satelital (SLA >= 99.9%), mantenimiento preventivo y bitácora SHA-256.",
-    defaultSector: "centro",
-    layers: { iot: true, incidents: true, sat: true, crowd: false, cones: false, alerts: false },
-    bottomPanels: { incidents: true, reports: false, audit: true },
-  },
-};
+function esc(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
 
-const SECTOR_VIEWS = {
-  centro: { lat: -33.1450, lng: -71.4300, zoom: 11, label: "Valparaíso / Peñuelas" },
-  melipilla: { lat: -33.6345, lng: -71.1830, zoom: 13, label: "Melipilla / Olmué" },
-  sur: { lat: -37.1850, lng: -72.9420, zoom: 12, label: "Santa Juana / Biobío" },
-};
-
-function showToast(msg, type = "success") {
-  const el = document.getElementById("toast");
-  el.textContent = msg;
+function toast(msg, type = "info") {
+  const box = document.getElementById("toast-box");
+  const el = document.createElement("div");
   el.className = `toast ${type}`;
-  clearTimeout(window.__toastTimer);
-  window.__toastTimer = setTimeout(() => el.classList.add("hidden"), 5200);
+  el.textContent = msg;
+  box.appendChild(el);
+  setTimeout(() => el.remove(), 4500);
 }
 
-function playEmergencyTone() {
-  try {
-    const ctx = new (window.AudioContext || window.webkitAudioContext)();
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = "sawtooth";
-    osc.frequency.setValueAtTime(660, ctx.currentTime);
-    osc.frequency.linearRampToValueAtTime(880, ctx.currentTime + 0.25);
-    gain.gain.setValueAtTime(0.08, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.5);
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start();
-    osc.stop(ctx.currentTime + 0.5);
-  } catch (e) {}
-}
-
-async function apiCall(url, method = "GET", body = null) {
-  const headers = { "Content-Type": "application/json" };
+async function api(path, opts = {}) {
+  const headers = Object.assign({ "Content-Type": "application/json" }, opts.headers || {});
   if (sessionToken) headers["Authorization"] = `Bearer ${sessionToken}`;
-  const opts = { method, headers };
-  if (body) opts.body = JSON.stringify(body);
-  const res = await fetch(url, opts);
-  const data = await res.json();
+  const res = await fetch(path, Object.assign({}, opts, { headers }));
+  const data = await res.json().catch(() => ({}));
   return { status: res.status, data };
 }
 
-/* =========================================================================
-   1. AUTENTICACIÓN MFA Y TRANSICIÓN A VISTA DE PERFIL
-   ========================================================================= */
-
-function selectLoginAccount(userKey) {
-  const acc = DEMO_ACCOUNTS[userKey];
-  if (!acc) return;
-  document.querySelectorAll(".cred-card").forEach((c) => {
-    c.classList.toggle("active", c.dataset.user === userKey);
+function createTileLayer() {
+  return L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    maxZoom: 18,
+    attribution: "&copy; OpenStreetMap contributors",
   });
-  document.getElementById("login-email").value = acc.username;
-  document.getElementById("login-password").value = acc.password;
-  document.getElementById("login-totp").value = "";
-  fetchTotpHint();
 }
 
-async function fetchTotpHint() {
-  const identifier = document.getElementById("login-email").value.trim();
-  if (!identifier) return null;
-  const { data } = await apiCall(`/api/auth/totp-hint?email=${encodeURIComponent(identifier)}`);
+// ===== LOGIN =====
+async function prefillProfile(username, password) {
+  document.getElementById("login-email").value = username;
+  document.getElementById("login-password").value = password;
+  const { data } = await api(`/api/auth/totp-hint?email=${encodeURIComponent(username)}`);
   if (data.ok) {
     document.getElementById("login-totp").value = data.totp_code;
-    return data.totp_code;
-  }
-  return null;
-}
-
-async function quickLogin(userKey) {
-  const acc = DEMO_ACCOUNTS[userKey];
-  if (!acc) return;
-  document.getElementById("login-email").value = acc.username;
-  document.getElementById("login-password").value = acc.password;
-  const code = await fetchTotpHint();
-  if (code) {
-    await loginWithMfa();
+    toast(`Credenciales de ${username} listas. Presiona "Ingresar a FireSafe".`, "ok");
   }
 }
 
-async function loginWithMfa() {
+document.getElementById("btn-get-totp").addEventListener("click", async () => {
+  const email = document.getElementById("login-email").value.trim();
+  if (!email) return toast("Ingresa primero tu usuario o correo.", "warn");
+  const { data } = await api(`/api/auth/totp-hint?email=${encodeURIComponent(email)}`);
+  if (data.ok) {
+    document.getElementById("login-totp").value = data.totp_code;
+    toast("Código MFA cargado.", "ok");
+  } else {
+    toast(data.error || "Usuario no encontrado", "err");
+  }
+});
+
+document.getElementById("login-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
   const email = document.getElementById("login-email").value.trim();
   const password = document.getElementById("login-password").value;
   const totp_code = document.getElementById("login-totp").value.trim();
+  const msgEl = document.getElementById("login-msg");
+  msgEl.textContent = "Verificando...";
 
-  const { status, data } = await apiCall("/api/auth/login", "POST", { email, password, totp_code });
-  const fb = document.getElementById("auth-feedback");
-  fb.classList.remove("hidden", "ok", "err");
+  const { status, data } = await api("/api/auth/login", {
+    method: "POST",
+    body: JSON.stringify({ email, password, totp_code }),
+  });
 
   if (status === 200 && data.ok) {
     sessionToken = data.token;
     currentUser = data.user;
-    fb.classList.add("ok");
-    fb.textContent = `Acceso autorizado (${data.auth_latency_ms} ms) | ${currentUser.full_name} (${currentUser.role})`;
-
-    // Cambiar de pantalla de Login a Workspace personalizado del rol
-    document.getElementById("login-screen").classList.add("hidden");
-    document.getElementById("app-workspace").classList.remove("hidden");
-
-    const topPill = document.getElementById("topbar-user-pill");
-    topPill.classList.remove("hidden");
-    document.getElementById("topbar-user-label").textContent = `${currentUser.full_name} (@${currentUser.username})`;
-
-    applyRoleWorkspaceView(currentUser);
-    await refreshDashboardState();
-
-    // Asegurar que Leaflet recalcule su tamaño tras mostrar el contenedor
-    setTimeout(() => {
-      if (leafletMap) {
-        leafletMap.invalidateSize();
-      }
-      const profileCfg = DEMO_ACCOUNTS[currentUser.username] || Object.values(DEMO_ACCOUNTS).find((a) => a.role === currentUser.role);
-      if (profileCfg) {
-        flyToSector(profileCfg.defaultSector);
-      }
-    }, 80);
-
-    showToast(`Sesión iniciada como ${currentUser.full_name} (${currentUser.role})`, "success");
+    msgEl.textContent = "";
+    enterAuthenticatedView();
   } else {
-    fb.classList.add("err");
-    fb.textContent = data.error || "Error de autenticación MFA";
-    showToast(data.error || "Fallo de autenticación MFA", "error");
+    msgEl.style.color = "#fca5a5";
+    msgEl.textContent = data.error || "Error al iniciar sesión";
   }
-}
+});
 
-function logoutUser() {
+document.getElementById("btn-logout").addEventListener("click", async () => {
+  await api("/api/auth/logout", { method: "POST" });
   sessionToken = null;
   currentUser = null;
-  document.getElementById("app-workspace").classList.add("hidden");
+  appState = null;
+  lastSimData = null;
+  if (autoRefreshTimer) { clearInterval(autoRefreshTimer); autoRefreshTimer = null; }
+  document.getElementById("app-shell").classList.add("hidden");
   document.getElementById("login-screen").classList.remove("hidden");
-  document.getElementById("topbar-user-pill").classList.add("hidden");
-  document.getElementById("auth-feedback").classList.add("hidden");
-  closePtzOverlay();
-  fetchTotpHint();
-}
+  document.getElementById("login-totp").value = "";
+  toast("Sesión cerrada correctamente.", "info");
+});
 
-async function simulateInvalidMfa() {
-  document.getElementById("login-totp").value = "000000";
-  await loginWithMfa();
-}
+async function enterAuthenticatedView() {
+  document.getElementById("login-screen").classList.add("hidden");
+  document.getElementById("app-shell").classList.remove("hidden");
 
-async function unlockCurrentUser() {
-  const email = document.getElementById("login-email").value.trim();
-  await apiCall("/api/auth/reset-lockout", "POST", { email });
-  showToast(`Bloqueo MFA restablecido para ${email}`, "success");
-  await fetchTotpHint();
-}
+  const roleLabels = {
+    ciudadano: "Ciudadano / Vecino",
+    operador_central: "Operador Central SENAPRED",
+    coordinador_tactico: "Coordinador Táctico CONAF",
+    administrador: "Administrador NOC",
+  };
+  document.getElementById("top-user-info").textContent = `${currentUser.full_name} (${currentUser.organization})`;
+  document.getElementById("top-role-badge").textContent = roleLabels[currentUser.role] || currentUser.role;
 
-async function testUnauthorizedRbac() {
-  const { status, data } = await apiCall("/api/alerts/dispatch", "POST", {
-    incident_id: "INC-2026-001",
-    pin: "2026",
-    clicks_used: 3,
-  });
-  if (status === 403 || status === 401) {
-    showToast(`RBAC Verificado (HTTP ${status}): ${data.error}`, "error");
-    await refreshDashboardState();
-  } else {
-    showToast("El perfil actual posee permisos de despacho.", "success");
-  }
-}
-
-function applyRoleWorkspaceView(user) {
-  const cfg = DEMO_ACCOUNTS[user.username] || Object.values(DEMO_ACCOUNTS).find((a) => a.role === user.role) || DEMO_ACCOUNTS.cmendoza;
-
-  // 1. Banner contextual superior
-  const tagEl = document.getElementById("role-banner-tag");
-  tagEl.className = `role-tag ${cfg.badgeClass}`;
-  tagEl.textContent = cfg.badgeText;
-  document.getElementById("role-banner-org").textContent = `${user.organization} • ${user.location_desc}`;
-  document.getElementById("role-banner-title").textContent = cfg.bannerTitle;
-  document.getElementById("role-banner-subtitle").textContent = cfg.bannerSubtitle;
-
-  // 2. Mostrar ÚNICAMENTE la vista derecha correspondiente al rol logueado
-  document.querySelectorAll(".role-view").forEach((v) => v.classList.add("hidden"));
-  const activeRoleView = document.getElementById(`view-${user.role}`);
-  if (activeRoleView) {
-    activeRoleView.classList.remove("hidden");
-  }
-
-  // 3. Configurar capas GIS por defecto según el perfil
-  Object.entries(cfg.layers).forEach(([layerKey, enabled]) => {
-    const chk = document.getElementById(`layer-${layerKey}`);
-    if (chk) chk.checked = enabled;
+  ["view-ciudadano", "view-operador", "view-tactico", "view-admin"].forEach((id) => {
+    document.getElementById(id).classList.add("hidden");
   });
 
-  // 4. Mostrar u ocultar paneles inferiores según relevancia del perfil
-  document.getElementById("panel-bottom-incidents").classList.toggle("hidden", !cfg.bottomPanels.incidents);
-  document.getElementById("panel-bottom-reports").classList.toggle("hidden", !cfg.bottomPanels.reports);
-  document.getElementById("panel-bottom-audit").classList.toggle("hidden", !cfg.bottomPanels.audit);
+  if (currentUser.role === "ciudadano") document.getElementById("view-ciudadano").classList.remove("hidden");
+  if (currentUser.role === "operador_central") document.getElementById("view-operador").classList.remove("hidden");
+  if (currentUser.role === "coordinador_tactico") document.getElementById("view-tactico").classList.remove("hidden");
+  if (currentUser.role === "administrador") document.getElementById("view-admin").classList.remove("hidden");
 
-  // 5. Personalizar textos del mapa para ciudadano vs operadores
-  if (user.role === "ciudadano") {
-    document.getElementById("map-panel-title").innerHTML = 'Mapa Comunitario de Riesgo y Alertas <span class="tag-hu">Haz clic para marcar humo</span>';
-    document.getElementById("map-panel-hint").textContent = "Haz clic en el punto del mapa donde ves humo o fuego para adjuntar automáticamente las coordenadas GPS a tu reporte.";
-    document.getElementById("citizen-anon-preview").textContent = `ANON-${user.username.toUpperCase()}9F82C41A`;
-  } else {
-    document.getElementById("map-panel-title").innerHTML = 'Visor Cartográfico Interactivo (OGC / WGS84) <span class="tag-hu">Zoom &bull; Pan &bull; Clic</span>';
-    document.getElementById("map-panel-hint").textContent = "Haz clic en cualquier marcador para inspeccionar telemetría, o haz clic en el mapa para fijar coordenadas.";
-  }
+  await refreshState();
+  if (autoRefreshTimer) clearInterval(autoRefreshTimer);
+  autoRefreshTimer = setInterval(() => {
+    if (sessionToken && currentUser) refreshState();
+  }, 5000);
 }
 
-/* =========================================================================
-   2. MOTOR DE MAPA INTERACTIVO (LEAFLET CON 3 CAPAS BASE + FALLBACK SVG)
-   ========================================================================= */
+async function refreshState() {
+  const { data } = await api("/api/state");
+  if (!data.ok) return;
+  appState = data;
 
-function initInteractiveMap() {
-  const mapDiv = document.getElementById("leaflet-map");
-  const svgFallback = document.getElementById("fallback-svg-map");
-  const badge = document.getElementById("map-engine-badge");
-
-  if (typeof L !== "undefined" && mapDiv) {
-    try {
-      leafletMap = L.map("leaflet-map", {
-        center: [-33.1450, -71.4300],
-        zoom: 11,
-        zoomControl: true,
-      });
-
-      leafletBaseLayers = {
-        topo: L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
-          maxZoom: 18,
-          attribution: "&copy; OpenStreetMap contributors | FireSafe GIS",
-        }),
-        satellite: L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", {
-          maxZoom: 18,
-          attribution: "&copy; Esri World Imagery | FireSafe GIS",
-        }),
-        dark: L.tileLayer("https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png", {
-          maxZoom: 18,
-          attribution: "&copy; CartoDB | FireSafe GIS",
-        }),
-      };
-
-      activeBaseLayer = leafletBaseLayers.topo;
-      activeBaseLayer.addTo(leafletMap);
-      leafletLayerGroup = L.layerGroup().addTo(leafletMap);
-
-      leafletMap.on("click", (e) => {
-        setSelectedCoordinates(e.latlng.lat, e.latlng.lng, true);
-      });
-
-      badge.textContent = "GIS Interactivo (Zoom/Pan/Capas)";
-      return;
-    } catch (err) {
-      console.warn("Leaflet fallback activado:", err);
-    }
-  }
-
-  // Fallback vectorial interactivo offline si no hay acceso a CDN de tiles
-  mapDiv.classList.add("hidden");
-  svgFallback.classList.remove("hidden");
-  badge.textContent = "GIS Vectorial Offline Interactivo";
-
-  svgFallback.addEventListener("click", (evt) => {
-    const rect = svgFallback.getBoundingClientRect();
-    const px = ((evt.clientX - rect.left) / rect.width) * 760;
-    const py = ((evt.clientY - rect.top) / rect.height) * 440;
-    const coords = unprojectFallbackSvg(px, py);
-    setSelectedCoordinates(coords.lat, coords.lng, true);
-  });
+  if (currentUser.role === "ciudadano") renderCitizenView();
+  if (currentUser.role === "operador_central") renderOperatorView();
+  if (currentUser.role === "coordinador_tactico") renderTacticalView();
+  if (currentUser.role === "administrador") renderAdminView();
 }
 
-function changeBaseMap(styleKey) {
-  if (!leafletMap || !leafletBaseLayers[styleKey]) return;
-  if (activeBaseLayer) leafletMap.removeLayer(activeBaseLayer);
-  activeBaseLayer = leafletBaseLayers[styleKey];
-  activeBaseLayer.addTo(leafletMap);
-}
-
-function flyToSector(sectorKey) {
-  currentMapSector = sectorKey;
-  ["centro", "melipilla", "sur"].forEach((k) => {
-    const btn = document.getElementById(`btn-region-${k}`);
-    if (btn) {
-      btn.className = k === sectorKey ? "btn btn-sm btn-secondary active" : "btn btn-sm btn-ghost";
-    }
-  });
-
-  const view = SECTOR_VIEWS[sectorKey] || SECTOR_VIEWS.centro;
-  if (leafletMap) {
-    leafletMap.flyTo([view.lat, view.lng], view.zoom, { duration: 0.7 });
-  }
-  renderGisMap();
-}
-
-function setSelectedCoordinates(lat, lng, notify = false) {
-  selectedCoords = { lat: Number(lat.toFixed(5)), lng: Number(lng.toFixed(5)) };
-  document.getElementById("clicked-coords-display").textContent =
-    `Coordenadas seleccionadas: ${selectedCoords.lat}, ${selectedCoords.lng}`;
-
-  if (leafletMap) {
-    if (selectedPinMarker) {
-      selectedPinMarker.setLatLng([selectedCoords.lat, selectedCoords.lng]);
-    } else {
-      selectedPinMarker = L.circleMarker([selectedCoords.lat, selectedCoords.lng], {
-        radius: 8,
-        color: "#ffffff",
-        weight: 2,
-        fillColor: "#3b82f6",
-        fillOpacity: 0.95,
-      }).addTo(leafletMap);
-    }
-    selectedPinMarker.bindPopup(`<strong>Punto Seleccionado</strong><br/>Lat: ${selectedCoords.lat}<br/>Lng: ${selectedCoords.lng}`);
-  } else {
-    renderFallbackSvgMap();
-  }
-
-  if (notify) {
-    showToast(`Punto fijado en mapa: ${selectedCoords.lat}, ${selectedCoords.lng}`, "success");
-  }
-}
-
-function renderGisMap() {
-  if (!appState) return;
-  if (leafletMap && leafletLayerGroup) {
-    renderLeafletLayers();
-  } else {
-    renderFallbackSvgMap();
-  }
-}
-
-function renderLeafletLayers() {
-  leafletLayerGroup.clearLayers();
-
-  const showIot = document.getElementById("layer-iot").checked;
-  const showInc = document.getElementById("layer-incidents").checked;
-  const showSat = document.getElementById("layer-sat").checked;
-  const showCrowd = document.getElementById("layer-crowd").checked;
-  const showCones = document.getElementById("layer-cones").checked;
-  const showAlerts = document.getElementById("layer-alerts").checked;
-
-  // 1. Polígonos de Evacuación Masiva SAE
-  if (showAlerts) {
-    appState.mass_alerts.forEach((a) => {
-      try {
-        const poly = JSON.parse(a.polygon_geojson);
-        const latLngs = poly.geometry.coordinates[0].map(([lng, lat]) => [lat, lng]);
-        L.polygon(latLngs, {
-          color: "#ef4444",
-          weight: 2,
-          dashArray: "6,4",
-          fillColor: "#ef4444",
-          fillOpacity: 0.16,
-        })
-          .bindPopup(`<strong>Alerta Evacuación ${a.alert_id}</strong><br/>${a.sector}<br/>${a.message}`)
-          .addTo(leafletLayerGroup);
-      } catch (e) {}
-    });
-  }
-
-  // 2. Conos Predictivos de Propagación (2h y 4h)
-  if (showCones && activeSimProjection) {
-    [
-      { cone: activeSimProjection.cone_4h_geojson, color: "#f59e0b", fillOpacity: 0.22, label: "Proyección 4 Horas" },
-      { cone: activeSimProjection.cone_2h_geojson, color: "#ef4444", fillOpacity: 0.36, label: "Proyección 2 Horas" },
-    ].forEach(({ cone, color, fillOpacity, label }) => {
-      const latLngs = cone.geometry.coordinates[0].map(([lng, lat]) => [lat, lng]);
-      L.polygon(latLngs, {
-        color,
-        weight: 2,
-        fillColor: color,
-        fillOpacity,
-      })
-        .bindPopup(`<strong>${label}</strong><br/>Área estimada: ${cone.properties.area_ha} ha<br/>Velocidad: ${cone.properties.speed_kmh} km/h`)
-        .addTo(leafletLayerGroup);
-    });
-  }
-
-  // 3. Anomalías Térmicas Satelitales NASA MODIS / VIIRS
-  if (showSat) {
-    appState.satellite_cache.forEach((s) => {
-      L.rectangle(
-        [
-          [s.lat - 0.008, s.lng - 0.01],
-          [s.lat + 0.008, s.lng + 0.01],
-        ],
-        { color: "#e879f9", weight: 2, fillColor: "#e879f9", fillOpacity: 0.25 }
-      )
-        .bindPopup(`<strong>${s.source_name}</strong><br/>Sector: ${s.sector}<br/>Brillo: ${s.brightness_k} K (${s.confidence})`)
-        .addTo(leafletLayerGroup);
-    });
-  }
-
-  // 4. Sensores IoT LoRaWAN / MQTT
-  if (showIot) {
-    appState.iot_nodes.forEach((n) => {
-      let color = "#10b981";
-      if (n.status !== "Activo") color = "#f59e0b";
-      else if (n.risk_level === "Riesgo Severo") color = "#ef4444";
-      else if (n.risk_level === "Alerta Preventiva") color = "#f97316";
-
-      L.circleMarker([n.lat, n.lng], {
-        radius: 9,
-        color: "#ffffff",
-        weight: 2,
-        fillColor: color,
-        fillOpacity: 0.95,
-      })
-        .bindPopup(
-          `<strong>Sensor ${n.node_id} (${n.name})</strong><br/>` +
-            `Sector: ${n.sector}<br/>` +
-            `Temp: <strong>${n.temperature_c} °C</strong> | Hum: ${n.humidity_pct}% | Gas: ${n.gas_ppm} ppm<br/>` +
-            `Estado: <strong>${n.status}</strong> (${n.risk_level})<br/>` +
-            `Enlace: ${n.failover_source}`
-        )
-        .addTo(leafletLayerGroup);
-    });
-  }
-
-  // 5. Reportes Ciudadanos (Crowdsourcing Anonimizado)
-  if (showCrowd) {
-    appState.citizen_reports.forEach((r) => {
-      const col = r.status === "Validado por la comunidad" ? "#38bdf8" : "#94a3b8";
-      L.circleMarker([r.lat, r.lng], {
-        radius: 7,
-        color: "#0f172a",
-        weight: 2,
-        fillColor: col,
-        fillOpacity: 0.9,
-      })
-        .bindPopup(`<strong>Reporte ${r.report_id}</strong> (${r.anon_citizen_hash})<br/>Estado: <strong>${r.status}</strong><br/>${r.description}`)
-        .addTo(leafletLayerGroup);
-    });
-  }
-
-  // 6. Focos Activos y Detecciones PTZ + IA
-  if (showInc) {
-    appState.incidents.forEach((inc) => {
-      const isCrit = inc.severity === "Crítico" || inc.status === "Validado por la comunidad";
-      const col = isCrit ? "#f97316" : "#facc15";
-      L.circle([inc.lat, inc.lng], {
-        radius: isCrit ? 1400 : 750,
-        color: col,
-        weight: 2,
-        fillColor: col,
-        fillOpacity: 0.25,
-      })
-        .bindPopup(
-          `<strong>${inc.incident_id}: ${inc.title}</strong><br/>` +
-            `Sector: ${inc.sector}<br/>` +
-            `Estado: <strong>${inc.status}</strong> | Fuente: ${inc.source}<br/>` +
-            `Población expuesta: ${inc.estimated_population} hab.`
-        )
-        .addTo(leafletLayerGroup);
-    });
-  }
-}
-
-/* Fallback Vectorial Interactivo (si no hay conexión a Internet para tiles) */
-function projectFallbackSvg(lat, lng) {
-  if (currentMapSector === "sur") {
-    const x = ((lng - -73.15) / (-72.70 - -73.15)) * 680 + 40;
-    const y = ((-37.00 - lat) / (-37.00 - -37.35)) * 370 + 35;
-    return { x, y, visible: lat < -36.0 };
-  }
-  const x = ((lng - -71.68) / (-70.95 - -71.68)) * 680 + 40;
-  const y = ((-32.85 - lat) / (-32.85 - -33.75)) * 370 + 35;
-  return { x, y, visible: lat >= -34.2 && lat <= -32.4 };
-}
-
-function unprojectFallbackSvg(px, py) {
-  if (currentMapSector === "sur") {
-    const lng = -73.15 + ((px - 40) / 680) * (-72.70 - -73.15);
-    const lat = -37.00 - ((py - 35) / 370) * (-37.00 - -37.35);
-    return { lat, lng };
-  }
-  const lng = -71.68 + ((px - 40) / 680) * (-70.95 - -71.68);
-  const lat = -32.85 - ((py - 35) / 370) * (-32.85 - -33.75);
-  return { lat, lng };
-}
-
-function renderFallbackSvgMap() {
-  const svg = document.getElementById("fallback-svg-map");
-  if (!svg || !appState) return;
-
-  const showIot = document.getElementById("layer-iot").checked;
-  const showInc = document.getElementById("layer-incidents").checked;
-  const showSat = document.getElementById("layer-sat").checked;
-  const showCrowd = document.getElementById("layer-crowd").checked;
-  const showCones = document.getElementById("layer-cones").checked;
-  const showAlerts = document.getElementById("layer-alerts").checked;
-
-  let html = `
-    <defs>
-      <pattern id="grid" width="38" height="38" patternUnits="userSpaceOnUse">
-        <path d="M 38 0 L 0 0 0 38" fill="none" stroke="#1e352f" stroke-width="1"/>
-      </pattern>
-    </defs>
-    <rect width="760" height="440" fill="#132a24"/>
-    <rect width="760" height="440" fill="url(#grid)"/>
-    <path d="M 0,0 L 145,0 L 125,145 L 155,280 L 115,440 L 0,440 Z" fill="#0d2b45"/>
-    <path d="M 140,95 Q 320,145 560,210" fill="none" stroke="#475569" stroke-width="3" stroke-dasharray="8,5"/>
-    <path d="M 280,20 Q 340,220 390,430" fill="none" stroke="#475569" stroke-width="3"/>
-    <text x="18" y="26" fill="#7dd3fc" font-size="11" font-family="monospace">OCÉANO PACÍFICO</text>
-    <text x="165" y="88" fill="#94a3b8" font-size="11">Valparaíso / Peñuelas</text>
-    <text x="410" y="95" fill="#94a3b8" font-size="11">Olmué / La Campana</text>
-    <text x="430" y="340" fill="#94a3b8" font-size="11">Melipilla Interfaz Rural</text>
-  `;
-
-  if (showAlerts) {
-    appState.mass_alerts.forEach((a) => {
-      try {
-        const poly = JSON.parse(a.polygon_geojson);
-        const pts = poly.geometry.coordinates[0].map(([lng, lat]) => projectFallbackSvg(lat, lng));
-        if (pts[0].visible) {
-          html += `<polygon points="${pts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ")}" fill="rgba(239,68,68,0.2)" stroke="#ef4444" stroke-width="2" stroke-dasharray="6,4"/>`;
-        }
-      } catch (e) {}
-    });
-  }
-
-  if (showCones && activeSimProjection) {
-    [
-      { cone: activeSimProjection.cone_4h_geojson, fill: "rgba(245,158,11,0.28)", stroke: "#f59e0b" },
-      { cone: activeSimProjection.cone_2h_geojson, fill: "rgba(239,68,68,0.42)", stroke: "#ef4444" },
-    ].forEach(({ cone, fill, stroke }) => {
-      const pts = cone.geometry.coordinates[0].map(([lng, lat]) => projectFallbackSvg(lat, lng));
-      if (pts[0].visible) {
-        html += `<polygon points="${pts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ")}" fill="${fill}" stroke="${stroke}" stroke-width="2"/>`;
-      }
-    });
-  }
-
-  if (showSat) {
-    appState.satellite_cache.forEach((s) => {
-      const p = projectFallbackSvg(s.lat, s.lng);
-      if (!p.visible) return;
-      html += `<rect x="${p.x - 11}" y="${p.y - 11}" width="22" height="22" fill="rgba(232,121,249,0.3)" stroke="#e879f9" stroke-width="2"/>`;
-    });
-  }
-
-  if (showIot) {
-    appState.iot_nodes.forEach((n) => {
-      const p = projectFallbackSvg(n.lat, n.lng);
-      if (!p.visible) return;
-      const color = n.status !== "Activo" ? "#f59e0b" : n.risk_level === "Riesgo Severo" ? "#ef4444" : "#10b981";
-      html += `
-        <circle cx="${p.x}" cy="${p.y}" r="8" fill="${color}" stroke="#fff" stroke-width="2"/>
-        <text x="${p.x + 11}" y="${p.y + 4}" fill="#f8fafc" font-size="11" font-weight="700">${n.node_id} (${n.temperature_c}°C)</text>
-      `;
-    });
-  }
-
-  if (showCrowd) {
-    appState.citizen_reports.forEach((r) => {
-      const p = projectFallbackSvg(r.lat, r.lng);
-      if (!p.visible) return;
-      const col = r.status === "Validado por la comunidad" ? "#38bdf8" : "#cbd5e1";
-      html += `<polygon points="${p.x},${p.y - 9} ${p.x + 8},${p.y + 7} ${p.x - 8},${p.y + 7}" fill="${col}" stroke="#0f172a" stroke-width="1.5"/>`;
-    });
-  }
-
-  if (showInc) {
-    appState.incidents.forEach((inc) => {
-      const p = projectFallbackSvg(inc.lat, inc.lng);
-      if (!p.visible) return;
-      html += `
-        <circle cx="${p.x}" cy="${p.y}" r="16" fill="rgba(249,115,22,0.22)" stroke="#f97316" stroke-width="2"/>
-        <circle cx="${p.x}" cy="${p.y}" r="6" fill="#f97316"/>
-        <text x="${p.x - 32}" y="${p.y + 27}" fill="#fed7aa" font-size="10.5" font-weight="700">${inc.incident_id}</text>
-      `;
-    });
-  }
-
-  const sel = projectFallbackSvg(selectedCoords.lat, selectedCoords.lng);
-  if (sel.visible) {
-    html += `<circle cx="${sel.x}" cy="${sel.y}" r="7" fill="#3b82f6" stroke="#fff" stroke-width="2"/>`;
-  }
-
-  svg.innerHTML = html;
-}
-
-/* =========================================================================
-   3. ACCIONES POR PERFIL OPERATIVO
-   ========================================================================= */
-
-async function triggerPtzDetection(confidence, camera_id, sector) {
-  const { status, data } = await apiCall("/api/ai/ptz-detect", "POST", {
-    camera_id,
-    sector,
-    lat: selectedCoords.lat,
-    lng: selectedCoords.lng,
-    confidence,
-  });
-  if (status !== 200) return showToast(data.error, "error");
-
-  if (data.sound_alarm) {
-    playEmergencyTone();
-    document.getElementById("ptz-overlay").classList.remove("hidden");
-    document.getElementById("ptz-bbox-label").textContent = data.bounding_box.label;
-    document.getElementById("ptz-footer-text").textContent = `Alarma sonora activa (${data.processing_ms} ms) • ${sector}`;
-    showToast(`ALARMA SONORA ${camera_id}: Humo detectado (${Math.round(confidence * 100)}%) en ${sector}`, "error");
-  } else {
-    showToast(`Detección dudosa (${Math.round(confidence * 100)}%) derivada a Cola de Anomalías Pendientes sin alarma sonora.`, "success");
-  }
-  await refreshDashboardState();
-}
-
-function closePtzOverlay() {
-  document.getElementById("ptz-overlay").classList.add("hidden");
-}
-
-async function syncSatellite(simulate_timeout) {
-  const { status, data } = await apiCall("/api/satellite/sync", "POST", { simulate_timeout });
-  if (status !== 200) return showToast(data.error, "error");
-  const banner = document.getElementById("sat-banner");
-  if (data.fallback_active) {
-    banner.classList.remove("hidden");
-    banner.textContent = `${data.banner} • Caché válida: ${data.cached_timestamp_utc} (Reintento cada ${data.retry_interval_seconds}s)`;
-    showToast(data.message, "error");
-  } else {
-    banner.classList.add("hidden");
-    showToast(data.message, "success");
-  }
-  await refreshDashboardState();
-}
-
-function registerDispatchClick(step) {
-  dispatchClicks = Math.max(dispatchClicks, step);
-  document.getElementById("dispatch-click-counter").textContent = `${dispatchClicks} / 3 clics`;
-}
-
-async function executeMassDispatch() {
-  registerDispatchClick(3);
-  const incident_id = document.getElementById("dispatch-incident-select").value;
-  const pin = document.getElementById("dispatch-pin").value;
-  const uninhabited_zone = document.getElementById("dispatch-uninhabited").checked;
-  const simulate_primary_gateway_503 = document.getElementById("dispatch-failover-503").checked;
-
-  const { status, data } = await apiCall("/api/alerts/dispatch", "POST", {
-    incident_id,
-    pin,
-    clicks_used: dispatchClicks,
-    uninhabited_zone,
-    simulate_primary_gateway_503,
-  });
-
-  if (status !== 200) return showToast(data.error, "error");
-  dispatchClicks = 0;
-  document.getElementById("dispatch-click-counter").textContent = "0 / 3 clics";
-
-  if (data.uninhabited_zone) {
-    showToast(data.warning, "success");
-  } else {
-    showToast(
-      `Alerta ${data.alert_id} enviada a ${data.delivered_citizens}/${data.target_citizens} ciudadanos (${data.delivery_pct}%) en ${data.latency_seconds}s (<180s) | ${data.gateway_used}`,
-      "success"
-    );
-  }
-  await refreshDashboardState();
-}
-
-async function exportGeoJson(empty) {
-  const { status, data } = await apiCall(`/api/gis/export?empty=${empty}`);
-  if (status !== 200) return showToast(data.error, "error");
-
-  const blob = new Blob([JSON.stringify(data.geojson, null, 2)], { type: "application/geo+json" });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = "firesafe_focos_activos_ogc.geojson";
-  a.click();
-  URL.revokeObjectURL(url);
-  showToast(`Capa OGC GeoJSON exportada en ${data.generation_ms} ms (<2000 ms)`, "success");
-}
-
-async function runTacticalSimulation() {
-  const incident_id = document.getElementById("sim-incident-select").value;
-  const wind_kmh = parseFloat(document.getElementById("sim-wind").value);
-  const slope_deg = parseFloat(document.getElementById("sim-slope").value);
-  const fuel_moisture = parseFloat(document.getElementById("sim-moisture").value);
-  const weather_station_offline = document.getElementById("sim-weather-offline").checked;
-  const missing_vegetation_map = document.getElementById("sim-missing-veg").checked;
-
-  const { status, data } = await apiCall("/api/tactical/simulate", "POST", {
-    incident_id, wind_kmh, slope_deg, fuel_moisture, weather_station_offline, missing_vegetation_map,
-  });
-  if (status !== 200) return showToast(data.error, "error");
-
-  activeSimProjection = data.projection;
-  document.getElementById("layer-cones").checked = true;
-  renderGisMap();
-
-  let warningsHtml = "";
-  if (data.data_warning) warningsHtml += `<div class="alert-banner warning">${data.data_warning}</div>`;
-  if (data.tactical_caution) warningsHtml += `<div class="alert-banner warning">${data.tactical_caution}</div>`;
-  document.getElementById("tactical-warnings").innerHTML = warningsHtml;
-
-  document.getElementById("tactical-metrics").innerHTML = `
-    <div class="kpi-mini"><span>Velocidad</span><strong>${data.projection.spread_speed_kmh} km/h</strong></div>
-    <div class="kpi-mini"><span>Área 2h</span><strong>${data.projection.area_2h_ha} ha</strong></div>
-    <div class="kpi-mini"><span>Área 4h</span><strong>${data.projection.area_4h_ha} ha</strong></div>
-  `;
-
-  document.getElementById("tactical-actions-list").innerHTML = data.tactical_actions
-    .map((act) => `<li><strong>[Prioridad ${act.priority}] ${act.title}:</strong> ${act.detail}</li>`)
-    .join("");
-
-  showToast(`Simulación completada en ${data.render_latency_ms} ms y conos proyectados en el mapa.`, "success");
-  await refreshDashboardState();
-}
+// ===== 1. VISTA CIUDADANO (WAZE / SOSAFE CON MAPA REAL + PIN GPS) =====
+let citizenAutoLocated = false;
+let citizenPinMarker = null;
 
 function getOfflineQueue() {
-  try { return JSON.parse(localStorage.getItem("firesafe_offline_reports") || "[]"); } catch (e) { return []; }
+  try { return JSON.parse(localStorage.getItem("firesafe_offline_queue") || "[]"); }
+  catch { return []; }
 }
-function saveOfflineQueue(list) {
-  localStorage.setItem("firesafe_offline_reports", JSON.stringify(list));
-  const el = document.getElementById("offline-queue-count");
-  if (el) el.textContent = String(list.length);
+function saveOfflineQueue(q) {
+  localStorage.setItem("firesafe_offline_queue", JSON.stringify(q));
+  document.getElementById("offline-count").textContent = q.length;
 }
 
-async function submitCitizenReportForm() {
+function createPinIcon() {
+  return L.divIcon({
+    className: "custom-pin-wrap",
+    html: '<div class="gps-pin"><div class="gps-pin-pulse"></div><div class="gps-pin-head"></div></div>',
+    iconSize: [34, 34],
+    iconAnchor: [0, 0],
+    popupAnchor: [0, -34],
+  });
+}
+
+async function reverseGeocodeSector(lat, lng) {
+  try {
+    const res = await fetch(
+      `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lng}&zoom=14&accept-language=es`
+    );
+    if (!res.ok) return;
+    const info = await res.json();
+    const addr = info.address || {};
+    const parts = [
+      addr.neighbourhood || addr.suburb || addr.road || addr.village,
+      addr.city || addr.town || addr.municipality || addr.county,
+    ].filter(Boolean);
+    if (parts.length > 0) {
+      document.getElementById("cit-sector").value = parts.join(", ");
+    }
+  } catch {
+    // Si no hay conexión a Nominatim, se conserva el valor actual o referencia GPS
+  }
+}
+
+function updateCitizenPin(lat, lng, centerMap = false, shouldGeocode = true) {
+  citizenPin = { lat: Number(lat.toFixed(5)), lng: Number(lng.toFixed(5)) };
+  const label = document.getElementById("cit-coords-label");
+  if (label) label.textContent = `GPS: ${citizenPin.lat}, ${citizenPin.lng}`;
+
+  if (citizenMap && centerMap) {
+    citizenMap.setView([citizenPin.lat, citizenPin.lng], 14);
+  }
+  renderCitizenMapMarkers();
+  if (shouldGeocode) reverseGeocodeSector(citizenPin.lat, citizenPin.lng);
+}
+
+function initCitizenMapIfNeeded() {
+  if (typeof L === "undefined") return;
+  if (!citizenMap) {
+    citizenMap = L.map("citizen-map").setView([citizenPin.lat, citizenPin.lng], 11);
+    createTileLayer().addTo(citizenMap);
+    citizenLayer = L.layerGroup().addTo(citizenMap);
+    citizenMap.on("click", (e) => {
+      updateCitizenPin(e.latlng.lat, e.latlng.lng, false, true);
+      toast(`PIN movido a ${citizenPin.lat}, ${citizenPin.lng}. Toca + REPORTAR para avisar.`, "info");
+    });
+  }
+  setTimeout(() => citizenMap.invalidateSize(), 120);
+
+  if (!citizenAutoLocated) {
+    citizenAutoLocated = true;
+    citizenUseMyLocation(false);
+  }
+}
+
+function renderCitizenMapMarkers() {
+  if (!citizenLayer || !appState) return;
+  citizenLayer.clearLayers();
+
+  (appState.incidents || []).forEach((inc) => {
+    L.circleMarker([inc.lat, inc.lng], {
+      radius: 12, color: "#ef4444", fillColor: "#ef4444", fillOpacity: 0.45, weight: 2,
+    })
+      .bindPopup(`<strong>🔥 ${esc(inc.sector)}</strong><br/>Estado: ${esc(inc.status)}`)
+      .addTo(citizenLayer);
+  });
+
+  (appState.citizen_reports || []).forEach((rep) => {
+    L.circleMarker([rep.lat, rep.lng], {
+      radius: 7, color: "#0b1220", fillColor: "#f59e0b", fillOpacity: 0.9, weight: 1.5,
+    })
+      .bindPopup(`<strong>📢 Reporte vecinal</strong><br/>${esc(rep.sector)}<br/>${esc(rep.description)}`)
+      .addTo(citizenLayer);
+  });
+
+  // PIN real arrastrable para la ubicación del usuario
+  citizenPinMarker = L.marker([citizenPin.lat, citizenPin.lng], {
+    icon: createPinIcon(),
+    draggable: true,
+    zIndexOffset: 1000,
+  })
+    .bindPopup(`<strong>📍 Tu ubicación (PIN)</strong><br/>Lat: ${citizenPin.lat}, Lng: ${citizenPin.lng}<br/><span style="font-size:11px;color:#93a6c7;">Puedes arrastrar este PIN o tocar + REPORTAR</span>`)
+    .addTo(citizenLayer);
+
+  citizenPinMarker.on("dragend", (ev) => {
+    const pos = ev.target.getLatLng();
+    updateCitizenPin(pos.lat, pos.lng, false, true);
+    toast(`PIN actualizado a ${citizenPin.lat}, ${citizenPin.lng}.`, "info");
+  });
+}
+
+function renderCitizenView() {
+  const alerts = appState.mass_alerts || [];
+  const banner = document.getElementById("citizen-sae-banner");
+  if (alerts.length > 0) {
+    const a = alerts[0];
+    banner.className = "sae-banner alert";
+    banner.innerHTML = `
+      <div>
+        <div style="font-weight:800; font-size:15px;">🚨 ALERTA OFICIAL SAE — ${esc(a.sector)}</div>
+        <div style="font-size:13px; margin-top:2px;">${esc(a.message)}</div>
+      </div>
+      <span class="badge b-red">Activa</span>
+    `;
+  } else {
+    banner.className = "sae-banner safe";
+    banner.innerHTML = `<div><strong>✅ Tu sector está sin alertas de evacuación activas.</strong></div>`;
+  }
+
+  initCitizenMapIfNeeded();
+  renderCitizenMapMarkers();
+
+  const reports = appState.citizen_reports || [];
+  document.getElementById("citizen-feed-count").textContent = reports.length;
+  document.getElementById("citizen-feed").innerHTML = reports.map((r) => `
+    <div class="feed-item">
+      <div class="feed-item-top">
+        <strong>${esc(r.sector)}</strong>
+        <span class="badge ${r.status.includes("Validado") ? "b-green" : "b-amber"}">${esc(r.status)}</span>
+      </div>
+      <div style="font-size:13px;">${esc(r.description)}</div>
+      <div class="small-muted" style="margin-top:4px;">Vecino ${esc(r.anon_citizen_hash)} · GPS ${Number(r.lat).toFixed(4)}, ${Number(r.lng).toFixed(4)} · ${esc(r.created_at.slice(11, 16))} UTC</div>
+    </div>
+  `).join("") || `<div class="small-muted">Aún no hay reportes vecinales en tu zona.</div>`;
+
+  document.getElementById("offline-count").textContent = getOfflineQueue().length;
+  document.getElementById("cit-coords-label").textContent = `GPS: ${citizenPin.lat}, ${citizenPin.lng}`;
+}
+
+function citizenUseMyLocation(userTriggered = true) {
+  if (!navigator.geolocation) {
+    if (userTriggered) toast("Tu navegador no soporta GPS. Toca el mapa o arrastra el PIN.", "warn");
+    return;
+  }
+  if (userTriggered) toast("Obteniendo tu ubicación GPS...", "info");
+  navigator.geolocation.getCurrentPosition(
+    (pos) => {
+      updateCitizenPin(pos.coords.latitude, pos.coords.longitude, true, true);
+      if (citizenPinMarker) citizenPinMarker.openPopup();
+      toast("📍 PIN fijado en tu ubicación GPS actual.", "ok");
+    },
+    (err) => {
+      if (userTriggered) {
+        const reason = err.code === 1
+          ? "Permiso de ubicación denegado en el navegador. Puedes mover el PIN tocando el mapa o arrastrándolo."
+          : "No se pudo obtener señal GPS. Puedes tocar el mapa o arrastrar el PIN manualmente.";
+        toast(reason, "warn");
+      }
+    },
+    { enableHighAccuracy: true, timeout: 8000, maximumAge: 30000 }
+  );
+}
+
+function openCitizenSheet() {
+  document.getElementById("citizen-sheet-backdrop").classList.remove("hidden");
+  document.getElementById("cit-coords-label").textContent = `GPS: ${citizenPin.lat}, ${citizenPin.lng}`;
+}
+function closeCitizenSheet() {
+  document.getElementById("citizen-sheet-backdrop").classList.add("hidden");
+}
+function selectWazeType(btn) {
+  document.querySelectorAll(".waze-type-btn").forEach((b) => b.classList.remove("selected"));
+  btn.classList.add("selected");
+  selectedWazeType = btn.dataset.type;
+}
+
+async function submitCitizenWazeReport() {
+  const sector = document.getElementById("cit-sector").value.trim() || `Mi ubicación (${citizenPin.lat}, ${citizenPin.lng})`;
+  const extra = document.getElementById("cit-desc").value.trim();
+  const description = extra ? `${selectedWazeType}: ${extra}` : `${selectedWazeType} reportado por vecino.`;
+  const isOffline = document.getElementById("cit-offline").checked;
+
   const payload = {
-    citizen_identifier: currentUser ? currentUser.email : "roberto.araya@vecinos.cl",
-    sector: document.getElementById("crowd-sector").value.trim(),
-    lat: selectedCoords.lat,
-    lng: selectedCoords.lng,
-    description: document.getElementById("crowd-desc").value.trim(),
-    zone_type: document.getElementById("crowd-zone-type").value,
-    synced_from_offline: false,
+    sector, lat: citizenPin.lat, lng: citizenPin.lng, description,
+    photo_label: "evidencia_movil.jpg", zone_type: "forestal", synced_from_offline: false,
   };
 
-  if (document.getElementById("crowd-offline-mode").checked) {
+  if (isOffline) {
     const q = getOfflineQueue();
-    payload.synced_from_offline = true;
     q.push(payload);
     saveOfflineQueue(q);
-    showToast("Sin cobertura celular: Reporte cifrado guardado en memoria local (RF-11).", "success");
+    closeCitizenSheet();
+    toast("Guardado sin señal. Se enviará cuando presiones 'Enviar pendientes'.", "warn");
     return;
   }
 
-  const { status, data } = await apiCall("/api/crowdsourcing/report", "POST", payload);
-  if (status !== 201) return showToast(data.error, "error");
-  showToast(`ID Anonimizado ${data.anon_citizen_hash} (Ley 19.628) | Estado: ${data.status}`, "success");
-  await refreshDashboardState();
+  const { status, data } = await api("/api/crowdsourcing/report", {
+    method: "POST", body: JSON.stringify(payload),
+  });
+  if ((status === 200 || status === 201) && data.ok) {
+    closeCitizenSheet();
+    document.getElementById("cit-desc").value = "";
+    const isValidated = Boolean(data.promoted_incident_id) || data.status === "Validado por la comunidad";
+    toast(
+      isValidated
+        ? "¡Gracias! 3+ vecinos coincidieron: alerta elevada automáticamente a Emergencia."
+        : `¡Reporte ${data.report_id} enviado desde tu ubicación! Gracias por cuidar a tu comunidad.`,
+      "ok"
+    );
+    await refreshState();
+  } else {
+    toast(data.error || "No se pudo enviar el reporte.", "err");
+  }
 }
 
 async function syncOfflineQueue() {
   const q = getOfflineQueue();
-  if (!q.length) return showToast("No hay reportes pendientes en memoria offline.", "success");
+  if (!q.length) return toast("No hay reportes pendientes por enviar.", "info");
+  let sent = 0;
   for (const item of q) {
-    await apiCall("/api/crowdsourcing/report", "POST", item);
+    item.synced_from_offline = true;
+    const { status, data } = await api("/api/crowdsourcing/report", { method: "POST", body: JSON.stringify(item) });
+    if ((status === 200 || status === 201) && data.ok) sent++;
   }
   saveOfflineQueue([]);
-  document.getElementById("crowd-offline-mode").checked = false;
-  showToast(`${q.length} reporte(s) sincronizados automáticamente tras recuperar conectividad.`, "success");
-  await refreshDashboardState();
+  toast(`${sent} reporte(s) sincronizados al recuperar señal.`, "ok");
+  await refreshState();
 }
 
-async function simulateCommunityCluster() {
-  const baseLat = -33.6352;
-  const baseLng = -71.1835;
-  for (let i = 1; i <= 2; i++) {
-    const { status, data } = await apiCall("/api/crowdsourcing/report", "POST", {
-      citizen_identifier: `vecino_sector_${i}@rural.cl`,
-      sector: "Melipilla - Sector Parcelas",
-      lat: baseLat + i * 0.0004,
-      lng: baseLng + i * 0.0004,
-      description: `Confirmación vecinal #${i + 1} de columna de humo en parcelas.`,
-      zone_type: "forestal",
-    });
-    if (status !== 201) return showToast(data.error, "error");
-    if (data.status === "Validado por la comunidad") {
-      showToast(data.message, "success");
+async function testCitizenRbacBlock() {
+  const { status, data } = await api("/api/alerts/dispatch", {
+    method: "POST", body: JSON.stringify({ incident_id: "INC-2026-001", pin: "2026" }),
+  });
+  if (status === 403) toast(`Seguridad RBAC verificada (HTTP 403): ${data.error}`, "ok");
+}
+
+// ===== 2. VISTA OPERADOR CENTRAL (MAPA REAL) =====
+function renderOperatorView() {
+  const m = appState.metrics;
+  document.getElementById("op-kpis").innerHTML = `
+    <div class="kpi-card"><div class="kpi-label">Incidentes Activos</div><div class="kpi-val" style="color:#fca5a5">${m.active_incidents_count}</div></div>
+    <div class="kpi-card"><div class="kpi-label">Nodos IoT Activos</div><div class="kpi-val" style="color:#6ee7b7">${m.active_iot_nodes}/${m.total_iot_nodes}</div></div>
+    <div class="kpi-card"><div class="kpi-label">Reportes Vecinales</div><div class="kpi-val" style="color:#fcd34d">${m.citizen_reports_count}</div></div>
+    <div class="kpi-card"><div class="kpi-label">Alertas SAE Emitidas</div><div class="kpi-val" style="color:#7dd3fc">${m.mass_alerts_count}</div></div>
+  `;
+
+  if (typeof L !== "undefined") {
+    if (!opMap) {
+      opMap = L.map("op-map").setView([-33.45, -71.4], 7);
+      createTileLayer().addTo(opMap);
+      opLayer = L.layerGroup().addTo(opMap);
     }
+    setTimeout(() => opMap.invalidateSize(), 120);
+    opLayer.clearLayers();
+
+    (appState.iot_nodes || []).forEach((n) => {
+      L.circleMarker([n.lat, n.lng], {
+        radius: 6, color: "#0b1220", fillColor: n.status === "Activo" ? "#10b981" : "#f59e0b", fillOpacity: 0.9, weight: 1.5,
+      })
+        .bindPopup(`<strong>📡 ${esc(n.node_id)}</strong><br/>${esc(n.sector)}<br/>Temp: ${n.temperature_c}°C (${esc(n.status)})`)
+        .addTo(opLayer);
+    });
+    (appState.satellite_cache || []).forEach((s) => {
+      L.circleMarker([s.lat, s.lng], {
+        radius: 5, color: "#38bdf8", fillColor: "#38bdf8", fillOpacity: 0.85,
+      })
+        .bindPopup(`<strong>🛰️ ${esc(s.source_name)}</strong><br/>${esc(s.sector)} (${s.brightness_k}K)`)
+        .addTo(opLayer);
+    });
+    (appState.citizen_reports || []).forEach((rep) => {
+      L.circleMarker([rep.lat, rep.lng], {
+        radius: 8, color: "#ffffff", fillColor: "#f59e0b", fillOpacity: 0.95, weight: 2,
+      })
+        .bindPopup(`<strong>📢 Reporte Vecinal (${esc(rep.report_id)})</strong><br/>${esc(rep.sector)}<br/>${esc(rep.description)}<br/><span style="font-size:11px;color:#93a6c7;">GPS: ${Number(rep.lat).toFixed(4)}, ${Number(rep.lng).toFixed(4)} · ${esc(rep.status)}</span>`)
+        .addTo(opLayer);
+    });
+    (appState.incidents || []).forEach((inc) => {
+      L.circleMarker([inc.lat, inc.lng], {
+        radius: 11, color: "#ef4444", fillColor: "#ef4444", fillOpacity: 0.45, weight: 2,
+      })
+        .bindPopup(`<strong>🔥 ${esc(inc.incident_id)}</strong><br/>${esc(inc.sector)}<br/>Estado: ${esc(inc.status)}`)
+        .addTo(opLayer);
+    });
   }
-  flyToSector("melipilla");
-  await refreshDashboardState();
+
+  const incs = appState.incidents || [];
+  const opReports = appState.citizen_reports || [];
+
+  // Mostrar primero los reportes ciudadanos pendientes de revisión y luego los incidentes oficiales
+  const pendingReportsRows = opReports
+    .filter((r) => !r.status.includes("Confirmado") && !r.status.includes("Descartado"))
+    .map((r) => `
+      <tr style="background: rgba(245, 158, 11, 0.08);">
+        <td><strong>${esc(r.report_id)}</strong><div class="small-muted">📢 Ciudadano</div></td>
+        <td>${esc(r.sector)}</td>
+        <td>${esc(r.description)}</td>
+        <td><span class="badge b-amber">${esc(r.status)}</span></td>
+        <td style="display:flex; gap:6px; flex-wrap:wrap;">
+          <button class="btn btn-success btn-sm" onclick="opReviewCitizenReport('${esc(r.report_id)}','Confirmar')">Confirmar</button>
+          <button class="btn btn-secondary btn-sm" onclick="opReviewCitizenReport('${esc(r.report_id)}','Descartar')">Descartar</button>
+          <button class="btn btn-secondary btn-sm" onclick="opFocusLocation(${Number(r.lat)}, ${Number(r.lng)})">📍</button>
+        </td>
+      </tr>
+    `).join("");
+
+  const incidentRows = incs.map((i) => `
+    <tr>
+      <td><strong>${esc(i.incident_id)}</strong><div class="small-muted">${esc(i.source)}</div></td>
+      <td>${esc(i.sector)}</td>
+      <td>${Math.round(i.confidence * 100)}%</td>
+      <td><span class="badge ${i.status === "Controlado" ? "b-green" : i.status === "Falso Positivo" ? "b-blue" : "b-red"}">${esc(i.status)}</span></td>
+      <td style="display:flex; gap:6px;">
+        <button class="btn btn-secondary btn-sm" onclick="opSetStatus('${esc(i.incident_id)}','Confirmado')">Confirmar</button>
+        <button class="btn btn-secondary btn-sm" onclick="opSetStatus('${esc(i.incident_id)}','Falso Positivo')">Descartar</button>
+      </td>
+    </tr>
+  `).join("");
+
+  document.getElementById("op-incidents-tbody").innerHTML = pendingReportsRows + incidentRows;
+
+  const sel = document.getElementById("op-alert-incident");
+  const prevSel = sel.value;
+  sel.innerHTML = incs.map((i) => `<option value="${esc(i.incident_id)}">${esc(i.incident_id)} — ${esc(i.sector)}</option>`).join("");
+  if (prevSel && incs.some((i) => i.incident_id === prevSel)) sel.value = prevSel;
+
+  const opRepCount = document.getElementById("op-reports-count");
+  if (opRepCount) opRepCount.textContent = opReports.length;
+  const opRepFeed = document.getElementById("op-reports-feed");
+  if (opRepFeed) {
+    opRepFeed.innerHTML = opReports.map((r) => {
+      const badgeCls = r.status.includes("Confirmado") || r.status.includes("Validado")
+        ? "b-green"
+        : r.status.includes("Descartado")
+        ? "b-blue"
+        : "b-amber";
+      const isReviewed = r.status.includes("Confirmado") || r.status.includes("Descartado");
+      return `
+        <div class="feed-item">
+          <div class="feed-item-top">
+            <strong>${esc(r.sector)}</strong>
+            <span class="badge ${badgeCls}">${esc(r.status)}</span>
+          </div>
+          <div style="font-size:12.5px;">${esc(r.description)}</div>
+          <div class="small-muted" style="margin-top:4px;">${esc(r.report_id)} · ${esc(r.anon_citizen_hash)} · GPS ${Number(r.lat).toFixed(4)}, ${Number(r.lng).toFixed(4)}</div>
+          <div style="display:flex; gap:6px; margin-top:8px; flex-wrap:wrap;">
+            ${!isReviewed ? `
+              <button class="btn btn-success btn-sm" onclick="opReviewCitizenReport('${esc(r.report_id)}','Confirmar')">✅ Confirmar</button>
+              <button class="btn btn-secondary btn-sm" onclick="opReviewCitizenReport('${esc(r.report_id)}','Descartar')">❌ Descartar</button>
+            ` : ""}
+            <button class="btn btn-secondary btn-sm" onclick="opFocusLocation(${Number(r.lat)}, ${Number(r.lng)})">📍 Ver en mapa</button>
+          </div>
+        </div>
+      `;
+    }).join("") || `<div class="small-muted">Sin reportes ciudadanos aún.</div>`;
+  }
+
+  document.getElementById("op-alerts-feed").innerHTML = (appState.mass_alerts || []).map((a) => `
+    <div class="feed-item">
+      <div class="feed-item-top"><strong>${esc(a.alert_id)}</strong><span class="badge b-red">${Math.round(a.delivery_ratio * 100)}% entrega</span></div>
+      <div style="font-size:12.5px;">${esc(a.sector)} · ${a.delivered_citizens}/${a.target_citizens} ciudadanos</div>
+      <div class="small-muted">${esc(a.gateway_used)} (${a.latency_seconds}s)</div>
+    </div>
+  `).join("");
 }
 
-async function sendIotTelemetry(corrupt) {
-  const payload = corrupt
-    ? { node_id: "IOT-OLM-02", temperature_c: 1850.0, humidity_pct: -12, gas_ppm: 9999 }
-    : { node_id: "IOT-OLM-02", temperature_c: 58.4, humidity_pct: 11.0, gas_ppm: 520.0 };
+function opFocusLocation(lat, lng) {
+  if (opMap) opMap.setView([lat, lng], 14);
+}
+async function opReviewCitizenReport(report_id, action) {
+  const { status, data } = await api("/api/crowdsourcing/review", {
+    method: "POST",
+    body: JSON.stringify({ report_id, action }),
+  });
+  toast(data.message || data.error, status === 200 ? "ok" : "err");
+  await refreshState();
+}
+async function opSetStatus(incident_id, statusVal) {
+  const { status, data } = await api("/api/incidents/update-status", { method: "POST", body: JSON.stringify({ incident_id, status: statusVal }) });
+  toast(data.message || data.error, status === 200 ? "ok" : "err");
+  await refreshState();
+}
+async function opSimulatePTZ() {
+  const { status, data } = await api("/api/ai/ptz-detect", {
+    method: "POST", body: JSON.stringify({ camera_id: "PTZ-07", sector: "Quebrada Escobares, Quilpué", lat: -33.068, lng: -71.375, confidence: 0.91 }),
+  });
+  toast(data.message || data.error, status === 200 ? "ok" : "err");
+  await refreshState();
+}
+async function opSyncSatellite(timeoutFlag) {
+  const { status, data } = await api("/api/satellite/sync", { method: "POST", body: JSON.stringify({ simulate_timeout: timeoutFlag }) });
+  toast(data.message || data.error, status === 200 ? "ok" : "err");
+  await refreshState();
+}
+async function opDispatchAlert() {
+  const incident_id = document.getElementById("op-alert-incident").value;
+  const custom_message = document.getElementById("op-alert-msg").value;
+  const pin = document.getElementById("op-alert-pin").value;
+  const { status, data } = await api("/api/alerts/dispatch", {
+    method: "POST", body: JSON.stringify({ incident_id, pin, clicks_used: 3, custom_message }),
+  });
+  toast(data.message || data.error, status === 200 ? "ok" : "err");
+  await refreshState();
+}
+async function opExportGeoJson() {
+  const { status, data } = await api("/api/gis/export");
+  if (status === 200) {
+    const blob = new Blob([JSON.stringify(data.geojson, null, 2)], { type: "application/geo+json" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "firesafe_incidentes_ogc.geojson";
+    a.click();
+    toast("GeoJSON OGC exportado.", "ok");
+  }
+}
 
-  const { status, data } = await apiCall("/api/iot/telemetry", "POST", payload);
-  if (status === 422) {
-    showToast(data.error, "error");
-  } else if (status === 200) {
-    showToast(data.message, "success");
+// ===== 3. VISTA COORDINADOR TÁCTICO (MAPA REAL + POLÍGONOS DE PROPAGACIÓN + PLAN TÁCTICO) =====
+let tacNeedsFitBounds = false;
+
+function geoRingToLatLngs(geojsonFeature) {
+  const ring = geojsonFeature?.geometry?.coordinates?.[0] || [];
+  return ring.map((pt) => [pt[1], pt[0]]);
+}
+
+function renderTacticalView() {
+  const incs = appState.incidents || [];
+  const sel = document.getElementById("tac-incident");
+  const prev = sel.value;
+  sel.innerHTML = incs.map((i) => `<option value="${esc(i.incident_id)}">${esc(i.incident_id)} — ${esc(i.sector)} (${esc(i.status)})</option>`).join("");
+  if (prev && incs.some((i) => i.incident_id === prev)) sel.value = prev;
+
+  if (!sel.dataset.boundChange) {
+    sel.dataset.boundChange = "1";
+    sel.addEventListener("change", () => {
+      const chosen = (appState?.incidents || []).find((i) => i.incident_id === sel.value);
+      if (chosen && tacMap) {
+        tacMap.setView([chosen.lat, chosen.lng], 12);
+      }
+    });
+  }
+
+  if (typeof L !== "undefined") {
+    if (!tacMap) {
+      const firstInc = incs[0] || { lat: -33.175, lng: -71.532 };
+      tacMap = L.map("tac-map").setView([firstInc.lat, firstInc.lng], 11);
+      createTileLayer().addTo(tacMap);
+      tacLayer = L.layerGroup().addTo(tacMap);
+    }
+    setTimeout(() => tacMap.invalidateSize(), 120);
+    tacLayer.clearLayers();
+
+    if (lastSimData && lastSimData.projection) {
+      const p = lastSimData.projection;
+      const latLngs4h = geoRingToLatLngs(p.cone_4h_geojson);
+      const latLngs2h = geoRingToLatLngs(p.cone_2h_geojson);
+
+      let poly4hLayer = null;
+      if (latLngs4h.length >= 3) {
+        poly4hLayer = L.polygon(latLngs4h, {
+          color: "#f59e0b",
+          fillColor: "#f59e0b",
+          fillOpacity: 0.28,
+          weight: 2.5,
+          dashArray: "6 4",
+        })
+          .bindPopup(`<strong>🔥 Polígono de Propagación 4h</strong><br/>Área estimada: <strong>${p.area_4h_ha} ha</strong><br/>Avance frente: ${p.distance_4h_km} km<br/>Viento: ${esc(lastSimData.inputs.wind_dir)} (${lastSimData.inputs.wind_kmh} km/h)`)
+          .addTo(tacLayer);
+      }
+
+      if (latLngs2h.length >= 3) {
+        L.polygon(latLngs2h, {
+          color: "#ef4444",
+          fillColor: "#f97316",
+          fillOpacity: 0.45,
+          weight: 3,
+        })
+          .bindPopup(`<strong>🔥 Polígono de Propagación 2h (Zona Crítica)</strong><br/>Área estimada: <strong>${p.area_2h_ha} ha</strong><br/>Avance frente: ${p.distance_2h_km} km`)
+          .addTo(tacLayer);
+      }
+
+      // Línea de cortafuego sugerida perpendicular al avance
+      if (Array.isArray(p.firebreak_line) && p.firebreak_line.length >= 2) {
+        const fbLatLngs = p.firebreak_line.map((pt) => [pt[1], pt[0]]);
+        L.polyline(fbLatLngs, {
+          color: "#38bdf8", weight: 4, dashArray: "8 6", opacity: 0.95,
+        })
+          .bindPopup(`<strong>🛡️ Línea de Cortafuego Sugerida</strong><br/>Frente 2h (~${p.distance_2h_km} km)`)
+          .addTo(tacLayer);
+      }
+
+      // Vector de dirección del viento desde el foco hacia el frente de 4h
+      if (Array.isArray(p.wind_vector) && p.wind_vector.length === 2) {
+        const startLL = [p.wind_vector[0][1], p.wind_vector[0][0]];
+        const endLL = [p.wind_vector[1][1], p.wind_vector[1][0]];
+        L.polyline([startLL, endLL], {
+          color: "#fde68a", weight: 2.5, dashArray: "4 6", opacity: 0.95,
+        }).addTo(tacLayer);
+
+        L.marker(endLL, {
+          icon: L.divIcon({
+            className: "custom-pin-wrap",
+            html: `<div class="tac-wind-label">🌬️ ${esc(lastSimData.inputs.wind_dir)} · ${lastSimData.inputs.wind_kmh} km/h (${p.area_4h_ha} ha)</div>`,
+            iconSize: [0, 0],
+            iconAnchor: [0, 0],
+          }),
+          interactive: false,
+        }).addTo(tacLayer);
+      }
+
+      if (tacNeedsFitBounds && poly4hLayer) {
+        tacNeedsFitBounds = false;
+        const bounds = poly4hLayer.getBounds();
+        setTimeout(() => {
+          tacMap.invalidateSize();
+          tacMap.fitBounds(bounds, { padding: [40, 40] });
+        }, 160);
+      }
+    }
+
+    (appState.citizen_reports || []).forEach((rep) => {
+      L.circleMarker([rep.lat, rep.lng], {
+        radius: 6, color: "#0b1220", fillColor: "#a855f7", fillOpacity: 0.9, weight: 1.5,
+      })
+        .bindPopup(`<strong>📢 Reporte Vecinal</strong><br/>${esc(rep.sector)}<br/>${esc(rep.description)}`)
+        .addTo(tacLayer);
+    });
+    incs.forEach((inc) => {
+      L.circleMarker([inc.lat, inc.lng], {
+        radius: 9, color: "#ffffff", fillColor: "#ef4444", fillOpacity: 0.95, weight: 2.5,
+      })
+        .bindPopup(`<strong>🔥 ${esc(inc.incident_id)}</strong><br/>${esc(inc.sector)}<br/>Estado: ${esc(inc.status)}`)
+        .addTo(tacLayer);
+    });
+  }
+}
+
+function renderTacticalPlanCard(data) {
+  const p = data.projection;
+  const metaEl = document.getElementById("tac-plan-meta");
+  if (metaEl) metaEl.textContent = `${data.incident_id} · ${data.sector}`;
+
+  const summaryEl = document.getElementById("tac-sim-summary");
+  if (summaryEl) {
+    summaryEl.classList.remove("hidden");
+    summaryEl.innerHTML = `
+      <div class="tac-stat"><div class="ts-label">Velocidad avance</div><div class="ts-val" style="color:#fca5a5;">${p.spread_speed_kmh} km/h</div></div>
+      <div class="tac-stat"><div class="ts-label">Área est. (2h)</div><div class="ts-val" style="color:#fdba74;">${p.area_2h_ha} ha</div></div>
+      <div class="tac-stat"><div class="ts-label">Área est. (4h)</div><div class="ts-val" style="color:#fcd34d;">${p.area_4h_ha} ha</div></div>
+      <div class="tac-stat"><div class="ts-label">Población en riesgo</div><div class="ts-val" style="color:#7dd3fc;">${p.population_at_risk} pers.</div></div>
+    `;
+  }
+
+  const warnings = [data.data_warning, data.tactical_caution].filter(Boolean).map((w) => `
+    <div class="feed-item" style="border-color: rgba(245,158,11,0.5); background: rgba(245,158,11,0.08);">
+      <div style="font-size:12.5px; color:#fcd34d;">⚠️ ${esc(w)}</div>
+    </div>
+  `).join("");
+
+  document.getElementById("tac-actions-list").innerHTML = warnings + data.tactical_actions.map((a) => `
+    <div class="feed-item">
+      <div class="feed-item-top"><strong>#${a.priority} ${esc(a.category)}</strong><span class="badge ${a.priority === 1 ? "b-red" : "b-amber"}">Prioridad ${a.priority}</span></div>
+      <div style="font-size:13.5px; font-weight:700; margin-top:2px;">${esc(a.title)}</div>
+      <div class="small-muted" style="margin-top:4px;">${esc(a.detail)}</div>
+    </div>
+  `).join("");
+}
+
+async function tacRunSimulation() {
+  const payload = {
+    incident_id: document.getElementById("tac-incident").value,
+    wind_kmh: Number(document.getElementById("tac-wind").value),
+    wind_dir: document.getElementById("tac-dir").value,
+    slope_deg: Number(document.getElementById("tac-slope").value),
+    fuel_moisture: Number(document.getElementById("tac-moist").value),
+  };
+  const { status, data } = await api("/api/tactical/simulate", { method: "POST", body: JSON.stringify(payload) });
+  if (status === 200 && data.ok) {
+    lastSimData = data;
+    tacNeedsFitBounds = true;
+    document.getElementById("tac-speed-badge").textContent = `${data.projection.spread_speed_kmh} km/h · Viento ${data.inputs.wind_dir} · 4h: ${data.projection.area_4h_ha} ha`;
+    renderTacticalPlanCard(data);
+    renderTacticalView();
+    toast(`Simulación completada en ${data.render_latency_ms} ms. Polígonos 2h/4h y Plan Táctico actualizados.`, "ok");
   } else {
-    showToast(data.error, "error");
+    toast(data.error || "Error en simulación", "err");
   }
-  await refreshDashboardState();
 }
 
-async function triggerNodeFailover(node_id) {
-  const { status, data } = await apiCall("/api/admin/node-failover", "POST", { node_id });
-  if (status !== 200) return showToast(data.error, "error");
-  showToast(data.message, "error");
-  await refreshDashboardState();
+async function tacSetStatus(newStatus) {
+  const incident_id = document.getElementById("tac-incident").value;
+  const { status, data } = await api("/api/incidents/update-status", { method: "POST", body: JSON.stringify({ incident_id, status: newStatus }) });
+  toast(data.message || data.error, status === 200 ? "ok" : "err");
+  await refreshState();
 }
 
-async function restoreNode(node_id) {
-  const { status, data } = await apiCall("/api/admin/node-restore", "POST", { node_id });
-  if (status !== 200) return showToast(data.error, "error");
-  showToast(`Nodo ${node_id} restablecido a Telemetría Directa MQTT.`, "success");
-  await refreshDashboardState();
+// ===== 4. VISTA ADMINISTRADOR NOC =====
+function renderAdminView() {
+  const m = appState.metrics;
+  document.getElementById("adm-kpis").innerHTML = `
+    <div class="kpi-card"><div class="kpi-label">Disponibilidad SLA</div><div class="kpi-val" style="color:#6ee7b7">${m.sla_availability_pct}%</div></div>
+    <div class="kpi-card"><div class="kpi-label">Cobertura Territorial</div><div class="kpi-val" style="color:#7dd3fc">${m.effective_territorial_coverage_pct}%</div></div>
+    <div class="kpi-card"><div class="kpi-label">Nodos en Failover</div><div class="kpi-val" style="color:#fcd34d">${m.failover_iot_nodes}</div></div>
+    <div class="kpi-card"><div class="kpi-label">Tickets Abiertos</div><div class="kpi-val">${(appState.maintenance_tickets || []).filter((t) => t.status !== "Resuelto").length}</div></div>
+  `;
+
+  document.getElementById("adm-nodes-tbody").innerHTML = (appState.iot_nodes || []).map((n) => `
+    <tr>
+      <td><strong>${esc(n.node_id)}</strong></td>
+      <td>${esc(n.sector)}</td>
+      <td>${n.temperature_c}°C</td>
+      <td><span class="badge ${n.status === "Activo" ? "b-green" : "b-amber"}">${esc(n.status)}</span><div class="small-muted">${esc(n.failover_source)}</div></td>
+      <td>
+        ${n.status === "Activo"
+          ? `<button class="btn btn-secondary btn-sm" onclick="admFailover('${esc(n.node_id)}')">Simular Caída</button>`
+          : `<button class="btn btn-success btn-sm" onclick="admRestore('${esc(n.node_id)}')">Restaurar</button>`}
+      </td>
+    </tr>
+  `).join("");
+
+  document.getElementById("adm-tickets-list").innerHTML = (appState.maintenance_tickets || []).map((t) => `
+    <div class="feed-item">
+      <div class="feed-item-top"><strong>${esc(t.ticket_id)} (${esc(t.node_id)})</strong><span class="badge ${t.status === "Resuelto" ? "b-green" : "b-amber"}">${esc(t.status)}</span></div>
+      <div style="font-size:12.5px;">${esc(t.issue)}</div>
+      <div class="small-muted">${esc(t.failover_action)}</div>
+    </div>
+  `).join("") || `<div class="small-muted">Sin tickets de mantenimiento registrados.</div>`;
+
+  document.getElementById("adm-audit-list").innerHTML = (appState.audit_logs || []).map((l) => `
+    <div class="feed-item">
+      <div class="feed-item-top"><strong>${esc(l.action)}</strong><span class="small-muted">${esc(l.actor_role)}</span></div>
+      <div style="font-size:12.5px;">${esc(l.details)}</div>
+      <div class="small-muted" style="font-family:monospace;">SHA-256: ${esc(l.entry_hash.slice(0, 24))}...</div>
+    </div>
+  `).join("");
 }
 
-async function resetDemoData() {
-  await apiCall("/api/demo/reset", "POST");
-  activeSimProjection = null;
-  closePtzOverlay();
-  showToast("Base de datos de demostración restaurada al estado inicial.", "success");
-  await refreshDashboardState();
+async function admFailover(node_id) {
+  const { status, data } = await api("/api/admin/node-failover", { method: "POST", body: JSON.stringify({ node_id }) });
+  toast(data.message || data.error, status === 200 ? "warn" : "err");
+  await refreshState();
 }
-
-async function refreshDashboardState() {
-  const { status, data } = await apiCall("/api/state");
-  if (status !== 200 || !data.ok) return;
-  appState = data;
-
-  document.getElementById("metric-sla").textContent = `${data.metrics.sla_availability_pct}%`;
-  document.getElementById("metric-coverage").textContent = `${data.metrics.effective_territorial_coverage_pct}%`;
-  document.getElementById("metric-incidents").textContent = String(data.metrics.active_incidents_count);
-
-  const optionsHtml = data.incidents
-    .map((inc) => `<option value="${inc.incident_id}">${inc.incident_id} - ${inc.sector} (${inc.status})</option>`)
-    .join("");
-  document.getElementById("dispatch-incident-select").innerHTML = optionsHtml;
-  document.getElementById("sim-incident-select").innerHTML = optionsHtml;
-
-  // Brigadas CONAF para vista Coordinador Táctico
-  const brigadesEl = document.getElementById("brigades-list");
-  if (brigadesEl) {
-    brigadesEl.innerHTML = [
-      { id: "BRG-PALMA-1", zone: "Reserva Lago Peñuelas", status: "En Línea de Defensa" },
-      { id: "BRG-ROBLE-4", zone: "Santa Juana / Nahuelbuta", status: "Apertura Cortafuego" },
-      { id: "HEL-PUMA-02", zone: "Helitransportada Valparaíso", status: "Descarga Retardante" },
-    ]
-      .map(
-        (b) => `
-        <div class="node-row">
-          <div><strong>${b.id}</strong> &bull; ${b.zone}</div>
-          <span class="badge-status badge-ok">${b.status}</span>
-        </div>`
-      )
-      .join("");
-  }
-
-  // Nodos IoT para Administrador
-  document.getElementById("iot-nodes-table").innerHTML = data.iot_nodes
-    .map(
-      (n) => `
-      <div class="node-row">
-        <div>
-          <strong>${n.node_id}</strong> &bull; ${n.name}<br/>
-          <small class="muted">${n.temperature_c}&deg;C | ${n.status} | ${n.failover_source}</small>
-        </div>
-        <div>
-          ${
-            n.status === "Activo"
-              ? `<button class="btn btn-warning-outline btn-sm" onclick="triggerNodeFailover('${n.node_id}')">Simular Caída (&gt;5m)</button>`
-              : `<button class="btn btn-primary btn-sm" onclick="restoreNode('${n.node_id}')">Restaurar</button>`
-          }
-        </div>
-      </div>
-    `
-    )
-    .join("");
-
-  // Tickets de mantenimiento preventivo
-  const ticketsEl = document.getElementById("tickets-list");
-  if (ticketsEl) {
-    ticketsEl.innerHTML = data.maintenance_tickets.length
-      ? data.maintenance_tickets
-          .map(
-            (t) => `
-            <div class="feed-item">
-              <div class="feed-item-header"><span>${t.ticket_id} (${t.node_id})</span><span class="badge-status badge-crit">${t.status}</span></div>
-              <div>${t.issue}</div>
-              <div class="muted">${t.failover_action}</div>
-            </div>`
-          )
-          .join("")
-      : `<div class="muted">Sin tickets abiertos. Todos los enlaces MQTT nominales.</div>`;
-  }
-
-  document.getElementById("incidents-list").innerHTML = data.incidents
-    .map(
-      (inc) => `
-      <div class="feed-item">
-        <div class="feed-item-header">
-          <span>${inc.incident_id}: ${inc.title}</span>
-          <span class="badge-status ${inc.severity === "Crítico" ? "badge-crit" : ""}">${inc.status}</span>
-        </div>
-        <div class="muted">${inc.sector} &bull; Fuente: ${inc.source} &bull; Pob. expuesta: ${inc.estimated_population}</div>
-      </div>
-    `
-    )
-    .join("");
-
-  document.getElementById("reports-list").innerHTML = data.citizen_reports
-    .map(
-      (r) => `
-      <div class="feed-item">
-        <div class="feed-item-header">
-          <span>${r.report_id} (${r.anon_citizen_hash})</span>
-          <span class="badge-status ${r.status === "Validado por la comunidad" ? "badge-ok" : ""}">${r.status}</span>
-        </div>
-        <div>${r.description}</div>
-        <div class="muted">${r.sector} &bull; Zona: ${r.zone_type} ${r.synced_from_offline ? "&bull; Sincronizado Offline" : ""}</div>
-      </div>
-    `
-    )
-    .join("");
-
-  document.getElementById("citizen-alerts-feed").innerHTML = data.mass_alerts
-    .map(
-      (a) => `
-      <div class="feed-item">
-        <div class="feed-item-header">
-          <span>${a.alert_id} &bull; ${a.sector}</span>
-          <span class="badge-status badge-crit">${a.latency_seconds}s</span>
-        </div>
-        <div>${a.message}</div>
-        <div class="muted">Organismos: ${a.official_agencies_notified}</div>
-      </div>
-    `
-    )
-    .join("");
-
-  document.getElementById("audit-logs-list").innerHTML = data.audit_logs
-    .map(
-      (l) => `
-      <div class="audit-item">
-        <div><strong>[${l.timestamp_utc}] ${l.action}</strong> (${l.actor_role})</div>
-        <div>${l.details}</div>
-        <code>SHA-256: ${l.entry_hash.slice(0, 28)}...</code>
-      </div>
-    `
-    )
-    .join("");
-
-  renderGisMap();
+async function admRestore(node_id) {
+  const { status, data } = await api("/api/admin/node-restore", { method: "POST", body: JSON.stringify({ node_id }) });
+  toast(`Nodo ${node_id} restaurado.`, status === 200 ? "ok" : "err");
+  await refreshState();
 }
-
-window.addEventListener("DOMContentLoaded", async () => {
-  initInteractiveMap();
-  saveOfflineQueue(getOfflineQueue());
-  await fetchTotpHint();
-  await refreshDashboardState();
-});
+async function admSendTelemetry() {
+  const { status, data } = await api("/api/iot/telemetry", {
+    method: "POST", body: JSON.stringify({ node_id: "IOT-MEL-03", temperature_c: 56.4, humidity_pct: 12.0, gas_ppm: 430.0 }),
+  });
+  toast(data.message || data.error, status === 200 ? "ok" : "err");
+  await refreshState();
+}
+async function admVerifyAudit() {
+  const { status, data } = await api("/api/admin/audit-verify");
+  const el = document.getElementById("adm-audit-verify-msg");
+  el.style.color = data.chain_valid ? "#6ee7b7" : "#fca5a5";
+  el.textContent = data.message || data.error;
+  toast(data.message || data.error, data.chain_valid ? "ok" : "err");
+}
