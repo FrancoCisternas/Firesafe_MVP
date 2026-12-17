@@ -1,13 +1,14 @@
 """
 Capa de persistencia SQLite con datos de prueba precargados para los 4 perfiles
 de usuario y escenarios chilenos (Valparaíso, Melipilla, Olmué, Santa Juana, Biobío).
-Trazabilidad: IE 3.2.1 (datos de prueba preparados para cada perfil) y RF-12 (Auditoría).
 """
 
 import os
 import sqlite3
 import hashlib
+import hmac
 import json
+import secrets
 from datetime import datetime, timezone, timedelta
 
 from .config import (
@@ -23,20 +24,38 @@ def utc_now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def hash_password(password: str) -> str:
-    return hashlib.sha256(f"firesafe_salt::{password}".encode("utf-8")).hexdigest()
+def hash_password(password: str, salt: str = None) -> str:
+    salt_hex = salt or secrets.token_hex(16)
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt_hex.encode("utf-8"), 120_000)
+    return f"pbkdf2_sha256${salt_hex}${dk.hex()}"
+
+
+def verify_password(password: str, stored_hash: str) -> bool:
+    if stored_hash.startswith("pbkdf2_sha256$"):
+        parts = stored_hash.split("$")
+        if len(parts) != 3:
+            return False
+        _, salt_hex, expected_hex = parts
+        dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt_hex.encode("utf-8"), 120_000)
+        return hmac.compare_digest(dk.hex(), expected_hex)
+    legacy = hashlib.sha256(f"firesafe_salt::{password}".encode("utf-8")).hexdigest()
+    return hmac.compare_digest(legacy, stored_hash)
 
 
 def get_connection(db_path: str = DEFAULT_DB_PATH) -> sqlite3.Connection:
-    conn = sqlite3.connect(db_path)
+    conn = sqlite3.connect(db_path, timeout=10.0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON;")
+    conn.execute("PRAGMA journal_mode = WAL;")
     return conn
 
 
 def init_db(db_path: str = DEFAULT_DB_PATH, reset: bool = False) -> None:
     if reset and os.path.exists(db_path):
         os.remove(db_path)
+        for ext in ("-wal", "-shm"):
+            if os.path.exists(db_path + ext):
+                os.remove(db_path + ext)
 
     conn = get_connection(db_path)
     cur = conn.cursor()
@@ -62,6 +81,7 @@ def init_db(db_path: str = DEFAULT_DB_PATH, reset: bool = False) -> None:
             user_id INTEGER NOT NULL,
             role TEXT NOT NULL,
             created_at TEXT NOT NULL,
+            expires_at TEXT NOT NULL,
             FOREIGN KEY (user_id) REFERENCES users(id)
         );
 
@@ -166,8 +186,11 @@ def init_db(db_path: str = DEFAULT_DB_PATH, reset: bool = False) -> None:
         """
     )
 
-    existing_users = cur.execute("SELECT COUNT(*) FROM users").fetchone()[0]
-    if existing_users == 0:
+    cols = [r["name"] for r in cur.execute("PRAGMA table_info(sessions)").fetchall()]
+    if "expires_at" not in cols:
+        cur.execute("ALTER TABLE sessions ADD COLUMN expires_at TEXT NOT NULL DEFAULT '2099-12-31T23:59:59Z'")
+
+    if cur.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0:
         seed_initial_data(conn)
 
     conn.commit()
@@ -182,11 +205,8 @@ def append_audit_log(
     resource: str,
     details: str,
 ) -> dict:
-    """Registra una entrada inalterable encadenada por SHA-256 (RF-12, HU-ADM-01)."""
     ts = utc_now_iso()
-    last_row = conn.execute(
-        "SELECT entry_hash FROM audit_logs ORDER BY id DESC LIMIT 1"
-    ).fetchone()
+    last_row = conn.execute("SELECT entry_hash FROM audit_logs ORDER BY id DESC LIMIT 1").fetchone()
     prev_hash = last_row["entry_hash"] if last_row else "0" * 64
     raw_payload = f"{ts}|{actor_email}|{actor_role}|{action}|{resource}|{details}|{prev_hash}"
     entry_hash = hashlib.sha256(raw_payload.encode("utf-8")).hexdigest()
@@ -214,48 +234,19 @@ def seed_initial_data(conn: sqlite3.Connection) -> None:
     now_iso = now.strftime("%Y-%m-%dT%H:%M:%SZ")
     recent_iso = (now - timedelta(minutes=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
-    # 1. Los 4 Buyer Personas con usuario único y clave propia cada uno
     users = [
-        (
-            "cmendoza",
-            "carlos.mendoza@senapred.cl",
-            "Carlos Mendoza",
-            ROLE_OPERADOR,
-            "SENAPRED / CONAF - Central Regional Valparaíso",
-            "Central Regional de Monitoreo de Emergencias, Valparaíso",
-            hash_password("Operador2026!"),
-            "JBSWY3DPEHPK3PXP",
-        ),
-        (
-            "msilva",
-            "mauricio.silva@conaf.cl",
-            "Mauricio Silva",
-            ROLE_TACTICO,
-            "CONAF - Comandante de Brigada Forestal",
-            "Interfaz Urbano-Forestal Zona Centro-Sur",
-            hash_password("Tactico2026!"),
-            "KRSXG5CTMVRXEZLU",
-        ),
-        (
-            "raraya",
-            "roberto.araya@vecinos.cl",
-            "Roberto Araya",
-            ROLE_CIUDADANO,
-            "Comunidad Residente Interfaz Rural",
-            "Sector Agrícola / Forestal, Melipilla - Olmué",
-            hash_password("Ciudadano2026!"),
-            "MZXW6YTBOI6Q2222",
-        ),
-        (
-            "vrios",
-            "valentina.rios@senapred.cl",
-            "Valentina Ríos",
-            ROLE_ADMIN,
-            "SENAPRED - Data Center Principal",
-            "Casa Matriz SENAPRED, Santiago",
-            hash_password("Admin2026!"),
-            "NBSWY3DPFQQHO33S",
-        ),
+        ("cmendoza", "carlos.mendoza@senapred.cl", "Carlos Mendoza", ROLE_OPERADOR,
+         "SENAPRED / CONAF - Central Regional Valparaíso", "Central Regional de Monitoreo de Emergencias, Valparaíso",
+         hash_password("Operador2026!"), "JBSWY3DPEHPK3PXP"),
+        ("msilva", "mauricio.silva@conaf.cl", "Mauricio Silva", ROLE_TACTICO,
+         "CONAF - Comandante de Brigada Forestal", "Interfaz Urbano-Forestal Zona Centro-Sur",
+         hash_password("Tactico2026!"), "KRSXG5CTMVRXEZLU"),
+        ("raraya", "roberto.araya@vecinos.cl", "Roberto Araya", ROLE_CIUDADANO,
+         "Comunidad Residente Interfaz Rural", "Sector Agrícola / Forestal, Melipilla - Olmué",
+         hash_password("Ciudadano2026!"), "MZXW6YTBOI6Q2222"),
+        ("vrios", "valentina.rios@senapred.cl", "Valentina Ríos", ROLE_ADMIN,
+         "SENAPRED - Data Center Principal", "Casa Matriz SENAPRED, Santiago",
+         hash_password("Admin2026!"), "NBSWY3DPFQQHO33S"),
     ]
     conn.executemany(
         """
@@ -265,7 +256,6 @@ def seed_initial_data(conn: sqlite3.Connection) -> None:
         users,
     )
 
-    # 2. Red de Nodos IoT en zonas críticas forestales de Chile
     iot_nodes = [
         ("IOT-VAL-01", "Estación Peñuelas Norte", "Reserva Lago Peñuelas, Valparaíso", -33.1750, -71.5320, 54.2, 14.0, 410.0, 92, "Activo", "Riesgo Severo", "Telemetría Directa MQTT", now_iso),
         ("IOT-OLM-02", "Estación Cerro La Campana", "Olmué / Parque Nacional", -32.9780, -71.1180, 31.5, 29.0, 85.0, 88, "Activo", "Normal", "Telemetría Directa MQTT", now_iso),
@@ -281,62 +271,16 @@ def seed_initial_data(conn: sqlite3.Connection) -> None:
         iot_nodes,
     )
 
-    # 3. Focos / Incidentes activos precargados para demostración en vivo
     incidents = [
-        (
-            "INC-2026-001",
-            "Columna de Humo PTZ-04 + Alerta Térmica Peñuelas",
-            "Reserva Lago Peñuelas, Valparaíso",
-            -33.1750,
-            -71.5320,
-            "Cámara PTZ-04 (IA 94%) + Sensor IOT-VAL-01",
-            0.94,
-            "Confirmado",
-            "Crítico",
-            3.8,
-            4250,
-            34.0,
-            "SO -> NE",
-            22.0,
-            9.5,
-            now_iso,
-        ),
-        (
-            "INC-2026-002",
-            "Foco Interfaz Urbano-Forestal Santa Juana",
-            "Santa Juana, Región del Biobío",
-            -37.1850,
-            -72.9420,
-            "Satélite VIIRS + Sensor IOT-STJ-04",
-            0.91,
-            "Confirmado",
-            "Crítico",
-            4.5,
-            3180,
-            38.0,
-            "S -> N",
-            26.0,
-            8.0,
-            recent_iso,
-        ),
-        (
-            "INC-2026-003",
-            "Posible Bruma / Neblina Sector Cuesta Mallarauco",
-            "Melipilla, Región Metropolitana",
-            -33.6340,
-            -71.1820,
-            "Cámara PTZ-09 (IA 71%)",
-            0.71,
-            "Anomalía Pendiente",
-            "Moderado",
-            0.8,
-            920,
-            19.0,
-            "O -> E",
-            14.0,
-            18.0,
-            recent_iso,
-        ),
+        ("INC-2026-001", "Columna de Humo PTZ-04 + Alerta Térmica Peñuelas", "Reserva Lago Peñuelas, Valparaíso",
+         -33.1750, -71.5320, "Cámara PTZ-04 (IA 94%) + Sensor IOT-VAL-01", 0.94, "Confirmado", "Crítico",
+         3.8, 4250, 34.0, "SO -> NE", 22.0, 9.5, now_iso),
+        ("INC-2026-002", "Foco Interfaz Urbano-Forestal Santa Juana", "Santa Juana, Región del Biobío",
+         -37.1850, -72.9420, "Satélite VIIRS + Sensor IOT-STJ-04", 0.91, "Confirmado", "Crítico",
+         4.5, 3180, 38.0, "S -> N", 26.0, 8.0, recent_iso),
+        ("INC-2026-003", "Posible Bruma / Neblina Sector Cuesta Mallarauco", "Melipilla, Región Metropolitana",
+         -33.6340, -71.1820, "Cámara PTZ-09 (IA 71%)", 0.71, "Anomalía Pendiente", "Moderado",
+         0.8, 920, 19.0, "O -> E", 14.0, 18.0, recent_iso),
     ]
     conn.executemany(
         """
@@ -344,64 +288,39 @@ def seed_initial_data(conn: sqlite3.Connection) -> None:
             incident_id, title, sector, lat, lng, source, confidence, status, severity,
             area_ha, estimated_population, weather_wind_kmh, weather_wind_dir,
             weather_slope_deg, weather_fuel_moisture, created_at
-        )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         incidents,
     )
 
-    # 4. Caché satelital NASA MODIS / VIIRS inicial
     sat_items = [
         ("NASA VIIRS-SNPP", "Reserva Lago Peñuelas, Valparaíso", -33.1762, -71.5305, 368.4, "Alta (92%)", now_iso),
         ("NASA MODIS-Aqua", "Santa Juana, Región del Biobío", -37.1841, -72.9408, 374.9, "Alta (95%)", now_iso),
     ]
     conn.executemany(
-        """
-        INSERT INTO satellite_cache (source_name, sector, lat, lng, brightness_k, confidence, synced_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
-        """,
+        "INSERT INTO satellite_cache (source_name, sector, lat, lng, brightness_k, confidence, synced_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
         sat_items,
     )
 
-    # 5. Reportes ciudadanos iniciales (anonimizados bajo Ley N° 19.628)
-    anon_hash = hashlib.sha256(b"roberto.araya@vecinos.cl::ley19628").hexdigest()[:16].upper()
-    reports = [
-        (
-            "REP-2026-101",
-            f"ANON-{anon_hash}",
-            "Melipilla - Sector Parcelas",
-            -33.6352,
-            -71.1835,
-            "Columna de humo gris visible detrás del cerro eucaliptos.",
-            "evidencia_humo_melipilla.jpg",
-            "Pendiente de verificación",
-            "forestal",
-            0,
-            recent_iso,
-        ),
-    ]
-    conn.executemany(
+    anon_hash = hashlib.sha256(b"LEY19628_CHILE::roberto.araya@vecinos.cl").hexdigest()[:16].upper()
+    conn.execute(
         """
         INSERT INTO citizen_reports (
             report_id, anon_citizen_hash, sector, lat, lng, description, photo_label,
             status, zone_type, synced_from_offline, created_at
-        )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
-        reports,
+        ("REP-2026-101", f"ANON-{anon_hash}", "Melipilla - Sector Parcelas", -33.6352, -71.1835,
+         "Columna de humo gris visible detrás del cerro eucaliptos.", "evidencia_humo_melipilla.jpg",
+         "Pendiente de verificación", "forestal", 0, recent_iso),
     )
 
-    # 6. Alerta preventiva inicial para demostración de ciudadano
     initial_poly = json.dumps({
         "type": "Feature",
         "properties": {"incident_id": "INC-2026-001", "sector": "Reserva Lago Peñuelas"},
-        "geometry": {
-            "type": "Polygon",
-            "coordinates": [[
-                [-71.552, -33.190], [-71.512, -33.190],
-                [-71.512, -33.160], [-71.552, -33.160], [-71.552, -33.190]
-            ]]
-        }
+        "geometry": {"type": "Polygon", "coordinates": [[
+            [-71.552, -33.190], [-71.512, -33.190], [-71.512, -33.160], [-71.552, -33.160], [-71.552, -33.190]
+        ]]}
     })
     conn.execute(
         """
@@ -409,33 +328,16 @@ def seed_initial_data(conn: sqlite3.Connection) -> None:
             alert_id, incident_id, sector, polygon_geojson, message, target_citizens,
             delivered_citizens, delivery_ratio, latency_seconds, clicks_used,
             gateway_used, failover_triggered, official_agencies_notified, issued_by, created_at
-        )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
-        (
-            "ALT-2026-001",
-            "INC-2026-001",
-            "Reserva Lago Peñuelas, Valparaíso",
-            initial_poly,
-            "ALERTA SAE / FIRESAFE: Evacuación preventiva sector Peñuelas Norte por foco forestal confirmado.",
-            4250,
-            4195,
-            0.987,
-            1.38,
-            3,
-            "Pasarela Primaria SMS/Push SAE-Chile",
-            0,
-            "SENAPRED Valparaíso, CONAF Región V, Cuerpo de Bomberos Valparaíso, Brigada Palma-1",
-            "carlos.mendoza@senapred.cl",
-            recent_iso,
-        ),
+        ("ALT-2026-001", "INC-2026-001", "Reserva Lago Peñuelas, Valparaíso", initial_poly,
+         "ALERTA SAE / FIRESAFE: Evacuación preventiva sector Peñuelas Norte por foco forestal confirmado.",
+         4250, 4195, 0.987, 1.38, 3, "Pasarela Primaria SMS/Push SAE-Chile", 0,
+         "SENAPRED Valparaíso, CONAF Región V, Cuerpo de Bomberos Valparaíso, Brigada Palma-1",
+         "carlos.mendoza@senapred.cl", recent_iso),
     )
 
     append_audit_log(
-        conn,
-        "system@firesafe.cl",
-        "sistema",
-        "INIT_MVP_ENVIRONMENT",
-        "database",
-        "Inicialización de datos maestros, 4 perfiles RBAC, nodos IoT y SLA 99.9% activo.",
+        conn, "system@firesafe.cl", "sistema", "INIT_MVP_ENVIRONMENT", "database",
+        "Inicialización de FireSafe MVP v3.0: 4 perfiles RBAC (PBKDF2), nodos IoT, TTL de sesión y SLA 99.9% activo.",
     )
